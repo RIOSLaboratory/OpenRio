@@ -4,7 +4,7 @@
 
 OpenRio is an open-source RISC-V processor core implementing RV64IMAFDC with Machine, Supervisor and User privilege modes, Sv39 virtual memory, PMP/PMA protection and precise interrupts. The core is a dual-issue, out-of-order design organized around four collaborating blocks: an in-order instruction frontend (FE), a dual-issue out-of-order backend (BE), an L1 data-cache/LSU subsystem (Cache), and a shared second-level MMU (L2TLB + Sv39 page-table walker). Architectural state advances only at in-order commit.
 
-> **RTL baseline.** The architecture documents under `docs/` and the integrated RTL under `verification/src/core/` describe the current core (`or_core_top`). The original v1 snapshot is retained under `src/core/` for reference. The subsystem diagrams below are current; an updated whole-core overview diagram and an MMU block diagram are planned for a future revision.
+> **RTL baseline.** The architecture documents under `docs/` and the integrated RTL under `src/core/` describe the current core (`or_core_top`). A self-contained copy of the same RTL is bundled with the co-simulation environment under `verification/src/core/`. The original v1 snapshot is available in git history only. The subsystem diagrams below are current; an updated whole-core overview diagram and an MMU block diagram are planned for a future revision.
 
 ### 1.1 Instruction Frontend
 
@@ -48,25 +48,25 @@ The OR_MMU block diagram is planned for a future revision; see the [MMU HAS](doc
 
 ## 2. Source Code
 
-### 2.1 Current integrated RTL (`verification/src/core/`)
+### 2.1 Current integrated RTL (`src/core/`)
 
-The current whole-core implementation is `or_core_top`, with the in-order frontend, out-of-order backend, `OR_Cache` and shared MMU integrated beside the NoC arbiter, IO arbiter, access configuration and sleep controller. The single file-list entry is `verification/src/core/core.f` (it includes `cache/cache.f`).
+The current whole-core implementation is `or_core_top`, with the in-order frontend, out-of-order backend, `OR_Cache` and shared MMU integrated beside the NoC arbiter, IO arbiter, access configuration and sleep controller. The single file-list entry is `src/core/core.f` (it includes `cache/cache.f`).
 
 | Directory | Contents |
 |---|---|
-| `verification/src/core/top/` | `or_core_top`, `MMU_Ctrl`, `NoC_arb`, `or_access_config`, `or_io_arb`, `or_sleep_ctrl` |
-| `verification/src/core/fe/` | Frontend pipeline S0–S3: PC generation, ICache/ITLB/L1BTB, BPF, RAS, predecode, expand, precheck, IB and control |
-| `verification/src/core/be/` | Backend in stage directories `p1/`, `p2p3/`, `p4/`, `fu/`, `lsu/`, `pkg/`, `top/`; execution-unit wrappers are `fu/alu_simple.sv`, `fu/mul_simple.sv`, `fu/div_simple.sv`, `fu/csr_unit.sv`, `fu/fpu_simple.sv` |
-| `verification/src/core/be/fu/third_party/` | Vendored minimal open-source operator subsets (CVA6 multiplier/serdiv and CVFPU/FPnew) with provenance READMEs |
-| `verification/src/core/cache/` | `cache_top` and the E1–E4 pipeline, L1D SRAM/control, ISB, LQ, MSHR/DPB, WMB, DTLB/TMQ, EVICT, completion and IO controllers |
-| `verification/src/core/mmu/` | Shared `or_mmu` (16-entry L2TLB and Sv39 three-level walker) |
-| `verification/src/core/pkg/`, `cbb/` | Shared package definitions (`or_pmp_pkg`, `or_pma_pkg`, FE/BE interface package) and common building blocks |
+| `src/core/top/` | `or_core_top`, `MMU_Ctrl`, `NoC_arb`, `or_access_config`, `or_io_arb`, `or_sleep_ctrl` |
+| `src/core/fe/` | Frontend pipeline S0–S3: PC generation, ICache/ITLB/L1BTB, BPF, RAS, predecode, expand, precheck, IB and control |
+| `src/core/be/` | Backend in stage directories `p1/`, `p2p3/`, `p4/`, `fu/`, `lsu/`, `pkg/`, `top/`; execution-unit wrappers are `fu/alu_simple.sv`, `fu/mul_simple.sv`, `fu/div_simple.sv`, `fu/csr_unit.sv`, `fu/fpu_simple.sv` |
+| `src/core/be/fu/third_party/` | Vendored minimal open-source operator subsets (CVA6 multiplier/serdiv and CVFPU/FPnew) with provenance READMEs |
+| `src/core/cache/` | `cache_top` and the E1–E4 pipeline, L1D SRAM/control, ISB, LQ, MSHR/DPB, WMB, DTLB/TMQ, EVICT, completion and IO controllers |
+| `src/core/mmu/` | Shared `or_mmu` (16-entry L2TLB and Sv39 three-level walker) |
+| `src/core/pkg/`, `cbb/` | Shared package definitions (`or_pmp_pkg`, `or_pma_pkg`, FE/BE interface package) and common building blocks |
 
 For the architecture reference, use the [Frontend HAS](docs/FE/or_fe_has_V1.0.md), [Backend HAS](docs/BE/or_be_has_V1.0.md), [Cache HAS](docs/Cache/or_cache_has_V1.0.md) and [MMU HAS](docs/MMU/or_mmu_has_V1.0.md). The subsystem overview SVGs also live beside those documents under `docs/FE/`, `docs/BE/` and `docs/Cache/`, and in `Appendix/`.
 
-### 2.2 Legacy v1 RTL (`src/core/`)
+### 2.2 Self-contained verification copy (`verification/src/core/`)
 
-The original v1 snapshot is kept under `src/core/` (`fe_rtl_v1/`, `be_rtl_v1/`, `cache_rtl_v1/`). It predates the integrated `or_core_top` and shared `OR_MMU` and is not the RTL baseline for the current HAS documents or the bundled cosim environment.
+The bundled co-simulation environment is self-contained and includes a copy of the same integrated RTL under `verification/src/core/` (`top/`, `fe/`, `be/`, `cache/`, `mmu/`, `pkg/`, `cbb/`, and `core.f`). It is synchronized with `src/core/` and is the copy built by the scripts under `verification/`. The original v1 snapshot (`fe_rtl_v1/`, `be_rtl_v1/`, `cache_rtl_v1/`) predates `or_core_top` and `OR_MMU`; it is no longer in the working tree but remains available in git history (for example, at commit `2ef604c`).
 
 ## 3. Verification
 
@@ -116,12 +116,12 @@ OpenRio is licensed under the Apache License, Version 2.0; see [LICENSE](LICENSE
 
 ### 6.1 OpenHW Group operators used in the backend
 
-The current backend (`verification/src/core/be/fu/`) is the FU-swapped version. It uses open-source operator bodies from the OpenHW Group ecosystem while keeping the OpenRio wrapper interfaces, result holding and issue/writeback contracts:
+The current backend (`src/core/be/fu/`) is the FU-swapped version. It uses open-source operator bodies from the OpenHW Group ecosystem while keeping the OpenRio wrapper interfaces, result holding and issue/writeback contracts:
 
-- **OpenHW Group CVA6** — the integer **MUL** wrapper `mul_simple.sv` uses CVA6 `multiplier` (`core/multiplier.sv`, upstream commit `bc70d82da186048a64b95060fb22f388895a2909`), and the integer **DIV** wrapper `div_simple.sv` uses CVA6 `serdiv` (`core/serdiv.sv`, same commit). The extracted files are `verification/src/core/be/fu/third_party/cva6_multiplier.sv`, `cva6_multiplier_pkg.sv` and `cva6_serdiv.sv`. They are used under the **Solderpad Hardware License v0.51 (SHL-0.51)**; the original ETH Zurich / University of Bologna and CVA6 copyright headers are retained. Changes for OpenRio are limited to module renaming, removal of the ARIANE/CVA6 configuration-package dependencies, removal of the optional carry-less-multiply branch, and parameterizing the serial-divider handshake.
-- **OpenHW Group CVFPU (FPnew)** — the floating-point wrapper `fpu_simple.sv` uses `fpnew_top` from a minimal CVFPU/FPnew subset (`verification/src/core/be/fu/third_party/cvfpu/`, upstream commit `355c388ed0899643d41194aed22d3bd2c09e84b3`). FPnew and the reused PULP `common_cells` subset are SHL-0.51; the T-Head OpenC910 DivSqrt (`ct_vfdsu_*`) and E906 clock cell are Apache License 2.0. The upstream license files are kept in that directory. OpenRio uses the RV64D configuration (`Width=64`, no vectors, NaN-boxing enabled, `THMULTI` div/sqrt) and adapts it to the existing FPU wrapper.
+- **OpenHW Group CVA6** — the integer **MUL** wrapper `mul_simple.sv` uses CVA6 `multiplier` (`core/multiplier.sv`, upstream commit `bc70d82da186048a64b95060fb22f388895a2909`), and the integer **DIV** wrapper `div_simple.sv` uses CVA6 `serdiv` (`core/serdiv.sv`, same commit). The extracted files are `src/core/be/fu/third_party/cva6_multiplier.sv`, `cva6_multiplier_pkg.sv` and `cva6_serdiv.sv`. They are used under the **Solderpad Hardware License v0.51 (SHL-0.51)**; the original ETH Zurich / University of Bologna and CVA6 copyright headers are retained. Changes for OpenRio are limited to module renaming, removal of the ARIANE/CVA6 configuration-package dependencies, removal of the optional carry-less-multiply branch, and parameterizing the serial-divider handshake.
+- **OpenHW Group CVFPU (FPnew)** — the floating-point wrapper `fpu_simple.sv` uses `fpnew_top` from a minimal CVFPU/FPnew subset (`src/core/be/fu/third_party/cvfpu/`, upstream commit `355c388ed0899643d41194aed22d3bd2c09e84b3`). FPnew and the reused PULP `common_cells` subset are SHL-0.51; the T-Head OpenC910 DivSqrt (`ct_vfdsu_*`) and E906 clock cell are Apache License 2.0. The upstream license files are kept in that directory. OpenRio uses the RV64D configuration (`Width=64`, no vectors, NaN-boxing enabled, `THMULTI` div/sqrt) and adapts it to the existing FPU wrapper.
 
-Provenance, exact file hashes and the list of OpenRio changes are in [BE FU third-party README](verification/src/core/be/fu/third_party/README.md) and [CVFPU third-party README](verification/src/core/be/fu/third_party/cvfpu/README.md). The original behavioral execution units remain in the legacy v1 tree under `src/core/be_rtl_v1/fu/`.
+Provenance, exact file hashes and the list of OpenRio changes are in [BE FU third-party README](src/core/be/fu/third_party/README.md) and [CVFPU third-party README](src/core/be/fu/third_party/cvfpu/README.md). The original behavioral execution units remain available in git history under the legacy v1 path `be_rtl_v1/fu/`.
 
 ### 6.2 Other third-party components
 
