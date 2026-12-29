@@ -1,0 +1,7 @@
+# expected=2
+# Embench smoke pair: the shortest (ud) and the largest single case (wikisort).
+# Entries are bare file names; set CASE_ROOT to the directory that holds them:
+#   CASE_ROOT=<...>/testcases/embench/orbe-baremetal
+# Use this list to validate a fresh build before launching the full 19-case suite.
+ud
+wikisort

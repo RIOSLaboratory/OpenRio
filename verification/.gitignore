@@ -1,0 +1,27 @@
+# ---- 仿真与构建产物（体积大、可重建） ----
+or_cosim/sim/
+vcs_cosim/sim/
+*.log
+*.fsdb
+*.vpd
+*.vcd
+*.daidir/
+
+# ---- 本机环境（每台机器不同，不入库） ----
+env.sh
+vcs_cosim/env.sh
+vcs_cosim/env.sh.from-*
+vcs_cosim/Makefile.bak*
+
+# ---- 备份与临时残留（apply.sh / 手工 patch 产生） ----
+*.bak
+*.bak-*
+*.bak.*
+*.orig
+*.behav
+*.rej
+*~
+
+# ---- 编辑器 ----
+*.swp
+.DS_Store

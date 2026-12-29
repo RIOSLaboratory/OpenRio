@@ -1,0 +1,654 @@
+diff --git a/src/arch/device/mem_mapped/uart/Uart.hpp b/src/arch/device/mem_mapped/uart/Uart.hpp
+index f753cee..136951e 100644
+--- a/src/arch/device/mem_mapped/uart/Uart.hpp
++++ b/src/arch/device/mem_mapped/uart/Uart.hpp
+@@ -77,8 +77,26 @@ private:
+ 
+     bool dlab() const { return (LCR & kLcrDlab) != 0; }
+ 
++    // --- LOCAL TEST-INFRA PATCH (danielle, 2026-10-08) ----------------------
++    // This model decodes the UART with 4-byte register spacing (kRegShift = 2,
++    // i.e. LSR at base+0x14, as used by the suncheek/rivai platform).
++    // riscv-arch-test ACT images built for the same platform drive a plain
++    // PC16550A with byte spacing (LSR at base+5, THR at base+0, LCR at base+3),
++    // so their "wait for THRE" loop read 0 forever and every test hung in the
++    // summary print, never reaching tohost.
++    // Accept both decodings: byte offsets that are not a multiple of 4 are
++    // mapped onto the same 4-byte-spaced register slots. Purely additive; the
++    // native 4-byte-spaced decode is unchanged.
++    static uint64_t normalizeOffset(uint64_t offset)
++    {
++        if ((offset & 0x3) != 0 && offset < 8) return (offset & 0x7) << kRegShift;
++        return offset;
++    }
++    // -----------------------------------------------------------------------
++
+     uint8_t readReg(uint64_t offset, bool consume)
+     {
++        offset = normalizeOffset(offset);
+         switch (offset)
+         {
+         case kRbrThrDll:
+@@ -99,6 +117,7 @@ private:
+ 
+     void writeReg(uint64_t offset, uint8_t value)
+     {
++        offset = normalizeOffset(offset);
+         switch (offset)
+         {
+         case kRbrThrDll:
+diff --git a/src/arch/processors/FuncMultiCore.cpp b/src/arch/processors/FuncMultiCore.cpp
+index ccc4627..d60ee91 100644
+--- a/src/arch/processors/FuncMultiCore.cpp
++++ b/src/arch/processors/FuncMultiCore.cpp
+@@ -28,14 +28,6 @@ static bool requireConfigPhase(bool config_ready, const char* fn)
+     return true;
+ }
+ 
+-static bool rangesOverlap(uint64_t lhs_addr, uint64_t lhs_len,
+-                          uint64_t rhs_addr, uint64_t rhs_len)
+-{
+-    if (lhs_len == 0 || rhs_len == 0) return false;
+-    return lhs_addr <= rhs_addr + rhs_len - 1
+-        && rhs_addr <= lhs_addr + lhs_len - 1;
+-}
+-
+ static bool memReqDidWriteMemory(const ISA_RISCV::MemReq& mem,
+                                  const ISA_RISCV::RegReq& rd)
+ {
+@@ -63,7 +55,8 @@ static void clearReserveOnStore(ISA_RISCV::MemReserve& reserve,
+                                 const ISA_RISCV::MemReq& mem)
+ {
+     if (!reserve.valid) return;
+-    if (rangesOverlap(reserve.address, reserve.length, mem.address, mem.length))
++    // Same 64-byte-line granularity as the DUT cache (pa[55:6]).
++    if ((reserve.address >> 6) == (mem.address >> 6))
+         reserve.valid = false;
+ }
+ 
+@@ -114,6 +107,20 @@ static bool fetchDecodePrivContextChanged(const SpecCore& core,
+         || core.priv_state.virt != old_virt;
+ }
+ 
++static bool v5Trigger(const SpecCore& core, uint64_t va, unsigned access)
++{
++    using namespace ISA_RISCV;
++    const auto ctrl = core.csr.readDirect(CsrIndex::TDATA1);
++    if (va != core.csr.readDirect(CsrIndex::TDATA2) || !(ctrl & access)) return false;
++    switch (core.priv_state.priv) {
++    case PrivLevel::MACHINE: return (ctrl & 0x40) && (core.csr.readDirect(CsrIndex::TCONTROL) & 8);
++    case PrivLevel::SUPERVISOR: return (ctrl & 0x10) && (!(core.csr.readDirect(CsrIndex::MEDELEG) & 8)
++                                                         || (core.csr.readDirect(CsrIndex::MSTATUS) & 2));
++    case PrivLevel::USER: return ctrl & 8;
++    default: return false;
++    }
++}
++
+ static void takeExceptionAndRefreshFetchDecode(SpecCore& core,
+                                                ISA_RISCV::MMU& mmu,
+                                                const ISA_RISCV::TrapInfo& trap,
+@@ -889,6 +896,14 @@ InsnId FuncMultiCore::decodeAndIssue(size_t core_id, RobIdx rob_idx, uint64_t pc
+     } else {
+         insn.genInput();
+     }
++    // v5 trigger reference: an instruction-address trigger (mcontrol.execute)
++    // raises BREAK_POINT before the instruction executes, exactly like the
++    // RTL trigger unit. The RTL-driven flow (decodeAndIssue / executeInsn /
++    // commitAuto) never runs FuncMultiCore::step(), so the fetch-side check
++    // has to live here as well, otherwise the RTL takes a trap at commit that
++    // the model knows nothing about.
++    if (!insn.trap.valid && v5Trigger(spec, pc, /*access=*/4))
++        insn.trap.trigger(ISA_RISCV::TrapType::BREAK_POINT, pc);
+     spec.pc += insn.is_rvc ? 2 : 4; // PC frontier advance, regardless of ILLEGAL
+     const InsnId k = spec.issue(rob_idx, std::move(insn));
+     if (k == kInvalidInsnId) {
+@@ -961,6 +976,18 @@ int FuncMultiCore::executeInsn(size_t core_id, RobIdx rob_idx)
+         insn.calcVec(*vec_data);
+     else
+         insn.calc();
++    // RTL rejects a CSR write to a read-only CSR at dispatch (the CSR file
++    // refuses the write), while this model only rejects it in writeBack().
++    // Promote that rejection to an execute-stage trap so the pre-commit
++    // metadata surface (hasTrap / getInsnMetadata) reports the same
++    // ILLEGAL_INSTRUCTION the RTL takes; otherwise cosim sees
++    // "dut trapped, ref committed" for csrrw x, <read-only csr>, x0.
++    if (!insn.trap.valid && insn.output.csr.valid &&
++        insn.output.csr.reg_type == ISA_RISCV::RegType::CSR &&
++        spec.csr.writeRejected(ISA_RISCV::CsrIndex(insn.output.csr.index),
++                               insn.priv_state.priv_prev)) {
++        insn.trap.trigger(ISA_RISCV::TrapType::ILLEGAL_INSTRUCTION, insn.inst_op.bits);
++    }
+     if (run_log_enabled(int(core_id)) && insn.trap.valid) {
+         run_log() << core_str(core_id)
+                   << "trap raised in calc: cause=0x" << std::hex
+@@ -968,6 +995,21 @@ int FuncMultiCore::executeInsn(size_t core_id, RobIdx rob_idx)
+         insn.run_log(run_log(), ISA_RISCV::InstStage::CALC, int(core_id));
+     }
+ 
++    // v5 trigger reference: data-address trigger (mcontrol.R/.W) on the
++    // RTL-driven path. tdata2 holds the virtual address the RTL compares, so
++    // this has to run before the MMU rewrites output.mem.address in place.
++    // A hit suppresses the access entirely: trap.valid stops every downstream
++    // memory stage, which is what the RTL does when the trigger fires.
++    if (!insn.trap.valid && insn.output.mem.valid) {
++        using MemOp = ISA_RISCV::MemOpType;
++        const MemOp op = insn.output.mem.mem_op;
++        unsigned access = 0;
++        if (op == MemOp::LOAD || op == MemOp::LOAD_RSV) access = 1;
++        else if (op == MemOp::STORE || op == MemOp::STORE_CND) access = 2;
++        else if (op >= MemOp::AMOSWAP && op <= MemOp::AMOMINU) access = 3;
++        if (access != 0 && v5Trigger(spec, insn.output.mem.address, access))
++            insn.trap.trigger(ISA_RISCV::TrapType::BREAK_POINT, insn.output.mem.address);
++    }
+     // AGU -> MMU: translate the (virtual) memory address right after calc, so
+     // every downstream stage (procMemReq / procMemLoad / storeCommit) sees a
+     // PHYSICAL address and never translates again. This mirrors RTL, where the
+@@ -1286,6 +1328,10 @@ int FuncMultiCore::storeCommit(size_t core_id)
+                   << std::endl;
+         return RunResult::FAIL;
+     }
++    // An accepted store to the reserved 64-byte line clears the hart's reservation
++    // (DUT: L1D_SRAM__L1D_control accepted_conflicting_store).  The RTL-driven store
++    // path reaches this function directly, not step(), so mirror it here.
++    clearAllCoreReservesOnStore(cores, tmp.output.mem);
+     sb.popFront();
+     return RunResult::PASS;
+ }
+@@ -1478,6 +1524,19 @@ int FuncMultiCore::commitAuto(size_t core_id, RobIdx rob_idx)
+     const auto old_priv = core.priv_state.priv;
+     const bool old_virt = core.priv_state.virt;
+     const int res = core.commitAuto(rob_idx);
++    // [MRET tcontrol.mte] tcontrol is {mpte, mte}: a trap into M moves mte
++    // into mpte and clears mte, MRET moves it back (or_trigger.sv:29-30).
++    // CoreState::takeException already does the enter side; the MRET side
++    // lived only in step(), which this RTL-driven commit path never runs, so
++    // mte stayed 0 after the first trap and every later M-mode trigger was
++    // invisible here (rv64mi-p-breakpoint: "DUT trapped but the model
++    // executed it without a trap").
++    if (res == RunResult::PASS && !has_trap &&
++        insn_type == ISA_RISCV::Mnemonics::MRET) {
++        const uint64_t tctl = core.csr.readDirect(ISA_RISCV::CsrIndex::TCONTROL);
++        core.csr.writeDirect(ISA_RISCV::CsrIndex::TCONTROL,
++                             (tctl & 0x80) | ((tctl & 0x80) >> 4));
++    }
+     if (res == RunResult::PASS && !has_trap) {
+         if (vec_data != nullptr) {
+             core.writeVectorData(*vec_data);
+@@ -1571,6 +1630,12 @@ int FuncMultiCore::step(int64_t max_steps)
+ 
+             // ---- fetch + decode ----
+             const uint64_t pc = spec.pc;
++            if (v5Trigger(spec, pc, 4)) {
++                ISA_RISCV::TrapInfo trap{};
++                trap.trigger(ISA_RISCV::TrapType::BREAK_POINT, pc);
++                takeExceptionAndRefreshFetchDecode(spec, mmu, trap, pc);
++                continue;
++            }
+             ISA_RISCV::Inst insn;
+             ISA_RISCV::InstVecData vec_data;
+             if (spec.tryFetchDecode(pc, insn) != RunResult::PASS) {
+@@ -1653,7 +1718,9 @@ int FuncMultiCore::step(int64_t max_steps)
+                                   << ", encoding: 0x" << insn_code << std::dec << std::endl;
+                     }
+                     takeExceptionAndRefreshFetchDecode(spec, mmu,
+-                        ISA_RISCV::TrapInfo{.trap_type = ISA_RISCV::TrapType::ILLEGAL_INSTRUCTION, .valid = true},
++                        ISA_RISCV::TrapInfo{.trap_type = ISA_RISCV::TrapType::ILLEGAL_INSTRUCTION,
++                                            .tval = insn_code,
++                                            .valid = true},
+                         pc);
+                     continue;
+                 }
+@@ -1722,6 +1789,17 @@ int FuncMultiCore::step(int64_t max_steps)
+ 
+             // ---- memory ops ----
+             if (insn.output.mem.valid) {
++                using Op = ISA_RISCV::MemOpType;
++                const Op op = insn.output.mem.mem_op;
++                unsigned access = 0;
++                if (op == Op::LOAD || op == Op::LOAD_RSV) access = 1;
++                else if (op == Op::STORE || op == Op::STORE_CND) access = 2;
++                else if (op >= Op::AMOSWAP && op <= Op::AMOMINU) access = 3;
++                if (v5Trigger(spec, insn.output.mem.address, access)) {
++                    insn.trap.trigger(ISA_RISCV::TrapType::BREAK_POINT, insn.output.mem.address);
++                    takeExceptionAndRefreshFetchDecode(spec, mmu, insn.trap, insn.inst_pc);
++                    continue;
++                }
+                 auto ls_trace = mmu.translate(insn.output.mem, spec.priv_state.priv, spec.priv_state.virt);
+                 if (ls_trace.trap.trap_type != ISA_RISCV::TrapType::NO_TRAP) {
+                     if (run_log_enabled(int(core_id))) {
+@@ -1849,6 +1927,11 @@ int FuncMultiCore::step(int64_t max_steps)
+             }
+             const auto old_priv = spec.priv_state.priv;
+             const bool old_virt = spec.priv_state.virt;
++            if (insn.insn_type == ISA_RISCV::Mnemonics::MRET) {
++                using ISA_RISCV::CsrIndex;
++                uint64_t ctl = spec.csr.readDirect(CsrIndex::TCONTROL);
++                spec.csr.writeDirect(CsrIndex::TCONTROL, (ctl & 0x80) | ((ctl & 0x80) >> 4));
++            }
+             spec.setState(insn.priv_state);
+             spec.commit();
+             postCommitSideEffectCheck(core_id, insn.insn_type);
+diff --git a/src/arch/processors/FuncSim.cpp b/src/arch/processors/FuncSim.cpp
+index d8fff39..a26628f 100644
+--- a/src/arch/processors/FuncSim.cpp
++++ b/src/arch/processors/FuncSim.cpp
+@@ -25,14 +25,6 @@ namespace {
+ 
+ const ISA_RISCV::MmuTrace kEmptyMmuTrace{};
+ 
+-bool rangesOverlap(uint64_t lhs_addr, uint64_t lhs_len,
+-                   uint64_t rhs_addr, uint64_t rhs_len)
+-{
+-    if (lhs_len == 0 || rhs_len == 0) return false;
+-    return lhs_addr <= rhs_addr + rhs_len - 1
+-        && rhs_addr <= lhs_addr + lhs_len - 1;
+-}
+-
+ bool memReqDidWriteMemory(const ISA_RISCV::MemReq& mem,
+                           const ISA_RISCV::RegReq& rd)
+ {
+@@ -60,7 +52,8 @@ void clearReserveOnStore(ISA_RISCV::MemReserve& reserve,
+                          const ISA_RISCV::MemReq& mem)
+ {
+     if (!reserve.valid) return;
+-    if (rangesOverlap(reserve.address, reserve.length, mem.address, mem.length))
++    // Same 64-byte-line granularity as the DUT cache (pa[55:6]).
++    if ((reserve.address >> 6) == (mem.address >> 6))
+         reserve.valid = false;
+ }
+ 
+diff --git a/src/arch/processors/FuncSingleCore.cpp b/src/arch/processors/FuncSingleCore.cpp
+index 5d40e03..d381ebe 100644
+--- a/src/arch/processors/FuncSingleCore.cpp
++++ b/src/arch/processors/FuncSingleCore.cpp
+@@ -21,14 +21,6 @@ static bool requireConfigPhase(bool config_ready, const char* fn)
+     return true;
+ }
+ 
+-static bool rangesOverlap(uint64_t lhs_addr, uint64_t lhs_len,
+-                          uint64_t rhs_addr, uint64_t rhs_len)
+-{
+-    if (lhs_len == 0 || rhs_len == 0) return false;
+-    return lhs_addr <= rhs_addr + rhs_len - 1
+-        && rhs_addr <= lhs_addr + lhs_len - 1;
+-}
+-
+ static bool memReqDidWriteMemory(const ISA_RISCV::MemReq& mem,
+                                  const ISA_RISCV::RegReq& rd)
+ {
+@@ -56,7 +48,8 @@ static void clearReserveOnStore(ISA_RISCV::MemReserve& reserve,
+                                 const ISA_RISCV::MemReq& mem)
+ {
+     if (!reserve.valid) return;
+-    if (rangesOverlap(reserve.address, reserve.length, mem.address, mem.length))
++    // Same 64-byte-line granularity as the DUT cache (pa[55:6]).
++    if ((reserve.address >> 6) == (mem.address >> 6))
+         reserve.valid = false;
+ }
+ 
+@@ -479,7 +472,7 @@ int FuncSingleCore::step(int64_t max_steps)
+                     << std::endl;
+             }
+             core.takeException(
+-                ISA_RISCV::TrapInfo{.trap_type=ISA_RISCV::TrapType::ILLEGAL_INSTRUCTION, .valid=true,},
++                ISA_RISCV::TrapInfo{.trap_type=ISA_RISCV::TrapType::ILLEGAL_INSTRUCTION, .tval=insn_code, .valid=true,},
+                 core.pc);
+             refreshMmuAfterTrap();
+             continue;
+diff --git a/src/isa_riscv/CoreState.cpp b/src/isa_riscv/CoreState.cpp
+index fae2c47..526507f 100644
+--- a/src/isa_riscv/CoreState.cpp
++++ b/src/isa_riscv/CoreState.cpp
+@@ -524,10 +524,35 @@ void CoreState::setState(PrivReq tgt_state)
+ int CoreState::writeBack(const InstOutput& output, PrivLevel priv)
+ {
+     int res;
++    // An illegal CSR write is rejected before any architectural state is
++    // touched: the instruction is ILLEGAL_INSTRUCTION, so the destination GPR
++    // must keep its old value (the RTL checks this at dispatch).
++    if (output.csr.valid && output.csr.reg_type == RegType::CSR &&
++        csr.writeRejected(CsrIndex(output.csr.index), priv))
++        return RunResult::FAIL;
+     if (output.rd.valid)
+     {
+         res = writeBack(output.rd , priv);
+         if (res==RunResult::FAIL) return res;
++        // FP state is dirty once an FP instruction retires that either
++        // writes an FPR or changes fflags/frm.  The RTL marks FS dirty on
++        // every commit whose commit_fflags is non-zero as well, so an FP
++        // compare or convert (flags but no FPR write) must dirty it too.
++        const bool fp_state_write =
++            (output.rd.valid && output.rd.reg_type == RegType::FPR) ||
++            (output.csr.valid && output.csr.reg_type == RegType::CSR &&
++             (CsrIndex(output.csr.index) == CsrIndex::FCSR ||
++              CsrIndex(output.csr.index) == CsrIndex::FFLAGS ||
++              CsrIndex(output.csr.index) == CsrIndex::FRM));
++        if (fp_state_write)
++        {
++            CSR_AGENT::MSTATUS mstatus{csr.readDirect(CsrIndex::MSTATUS)};
++            if (uint64_t(mstatus.FS) != 3)
++            {
++                mstatus.FS = 3;
++                csr.writeDirect(CsrIndex::MSTATUS, mstatus.data);
++            }
++        }
+     }
+     if (output.csr.valid)
+     {
+@@ -564,6 +589,7 @@ void CoreState::takeException(const TrapInfo& trap, uint64_t epc)
+     uint64_t cause = uint64_t(trap.trap_type);
+     const TrapTarget target = pickExceptionTarget(*this, cause, old_priv, old_virt);
+ 
++
+     if (logs::run_log_enabled())
+     {
+         logs::run_log() << "  " << logs::excp_str()
+@@ -576,6 +602,7 @@ void CoreState::takeException(const TrapInfo& trap, uint64_t epc)
+ 
+     if (target.priv == PrivLevel::MACHINE)
+     {
++        csr.writeDirect(CsrIndex::TCONTROL, (csr.readDirect(CsrIndex::TCONTROL) & 8) << 4);
+         csr.writeDirect(CsrIndex::MEPC, epc);
+         csr.writeDirect(CsrIndex::MTVAL, trap.tval);
+         csr.writeDirect(CsrIndex::MTVAL2, isGuestPageFaultTrap(trap.trap_type) ? trap.tval2 : 0);
+@@ -694,6 +721,7 @@ bool CoreState::takeInterrupt()
+ 
+     if (target.priv == PrivLevel::MACHINE) // trap to M mode
+     {
++        csr.writeDirect(CsrIndex::TCONTROL, (csr.readDirect(CsrIndex::TCONTROL) & 8) << 4);
+         priv_state.wfi = false; // interrupt confirmed
+         
+         // store and set mstatus.MIE, disable interrupt for machine mode for interrupt 
+diff --git a/src/isa_riscv/CsrModule.cpp b/src/isa_riscv/CsrModule.cpp
+index f9a2d12..168240e 100644
+--- a/src/isa_riscv/CsrModule.cpp
++++ b/src/isa_riscv/CsrModule.cpp
+@@ -406,10 +406,12 @@ constexpr uint64_t pmpaddr_write_mask()
+ 
+ // ------------------------- modifiers -------------------------
+ 
+-uint64_t csr_mod_write_mstatus(uint64_t raw, uint64_t /*old*/)
++uint64_t csr_mod_write_mstatus(uint64_t raw, uint64_t old_raw)
+ {
+     CSR_AGENT::MSTATUS mstatus{raw};
+-    mstatus.SD = mstatus.FS || mstatus.XS || mstatus.VS;
++    mstatus.SD = (uint64_t(mstatus.FS) == 3)
++              || (uint64_t(mstatus.XS) == 3)
++              || (uint64_t(mstatus.VS) == 3);
+     return mstatus.data;
+ }
+ 
+@@ -565,10 +567,17 @@ static bool gate_seed(const CSR_Module& csr, PrivLevel priv, bool /*is_write*/)
+     /* USER */                         return uint64_t(mseccfg.USEED) != 0;
+ }
+ 
+-// Minimal trigger/debug compatibility shim:
+-//   - advertise exactly one trigger slot (tselect WARL->0)
+-//   - provide storage for tdata1/2/3 and the misc trigger context CSRs
+-//   - no functional trigger-hit behavior yet
++// OR_Core v5: one native address comparator.
++static uint64_t v5_mcontrol(uint64_t value, uint64_t old)
++{
++    constexpr uint64_t type = uint64_t{2} << 60;
++    bool supported = (value >> 60) == 2 && !(value & 0x6fff80);
++    return !value ? type : supported ? type | (value & 0x5f) : old;
++}
++
++static uint64_t v5_tcontrol(uint64_t value, uint64_t) { return value & 0x88; }
++static uint64_t v5_tinfo(uint64_t, uint64_t) { return 4; }
++
+ static uint64_t csr_mod_write_tselect_single_slot(uint64_t /*new_view*/, uint64_t /*old_view*/)
+ {
+     return 0;
+@@ -725,11 +734,10 @@ const CsrMetaTable CSR_Module::default_meta = [] {
+     // Sdtrig/debug implementation. Model exactly one pseudo trigger slot so
+     // tselect probing converges quickly: writing any value reads back as 0.
+     table[size_t(CsrIndex::TSELECT  )] = csr_plain_rw(CsrIndex::TSELECT, flags_m_mode_only(), csr_mod_write_tselect_single_slot);
+-    table[size_t(CsrIndex::TDATA1   )] = csr_plain_rw(CsrIndex::TDATA1,  flags_m_mode_only());
++    table[size_t(CsrIndex::TDATA1   )] = csr_plain_rw(CsrIndex::TDATA1,  flags_m_mode_only(), v5_mcontrol);
+     table[size_t(CsrIndex::TDATA2   )] = csr_plain_rw(CsrIndex::TDATA2,  flags_m_mode_only());
+-    table[size_t(CsrIndex::TDATA3   )] = csr_plain_rw(CsrIndex::TDATA3,  flags_m_mode_only());
+-    table[size_t(CsrIndex::TINFO    )] = csr_plain_ro(CsrIndex::TINFO,   flags_no_writable(PrivLevel::MACHINE));
+-    table[size_t(CsrIndex::TCONTROL )] = csr_plain_rw(CsrIndex::TCONTROL, flags_m_mode_only());
++    table[size_t(CsrIndex::TINFO    )] = csr_plain_rw(CsrIndex::TINFO, flags_m_mode_only(), v5_tinfo);
++    table[size_t(CsrIndex::TCONTROL )] = csr_plain_rw(CsrIndex::TCONTROL, flags_m_mode_only(), v5_tcontrol);
+     table[size_t(CsrIndex::MCONTEXT )] = csr_plain_rw(CsrIndex::MCONTEXT, flags_m_mode_only());
+     table[size_t(CsrIndex::MSCONTEXT)] = csr_plain_rw(CsrIndex::MSCONTEXT, flags_m_mode_only());
+     // Minimal debug-CSR storage only. Full debug-mode entry/exit/abstract
+@@ -816,6 +824,11 @@ const CsrMetaTable CSR_Module::default_meta = [] {
+ const CsrValueTable CSR_Module::reset_values = [] {
+     CsrValueTable table{};
+     table.fill(0);
++    table[size_t(CsrIndex::TDATA1)] = uint64_t{2} << 60;
++    table[size_t(CsrIndex::TINFO)] = 4;
++    // tcontrol.mte resets to 1 (debug spec): the v5 trigger reference
++    // requires it for every M-mode hit.
++    table[size_t(CsrIndex::TCONTROL)] = 8;
+ 
+     // MISA is initialized per-core by FuncMultiCore::finalizeConfig() —
+     // via `c.csr.write(CsrIndex::MISA, c.isa.genMisaValue())` — which
+@@ -830,6 +843,11 @@ const CsrValueTable CSR_Module::reset_values = [] {
+     CSR_AGENT::MSTATUS mstatus{0};
+     mstatus.UXL=2;
+     mstatus.SXL=2;
++    // MPP is WARL and its reset value is not pinned by the privileged spec.
++    // The v5 BE resets mstatus_mpp_q to M (system_instruction_handler.sv:517),
++    // so the reference resets it the same way; otherwise the very first CSR
++    // snapshot of every run disagrees on MPP alone.
++    mstatus.MPP = PrivLevel::MACHINE;
+     table[size_t(CsrIndex::MSTATUS)] = mstatus.data;
+ 
+     CSR_AGENT::HSTATUS hstatus{0};
+@@ -925,6 +943,17 @@ uint64_t CSR_Module::read(CsrIndex which) const
+     const CsrMeta& m = metaOf(which);
+     if (!m.flags.implemented) return 0; // flags indicates not implemented, return 0
+ 
++    if (which == CsrIndex::MSTATUS || which == CsrIndex::SSTATUS) {
++        // SD is read-only and derived: (FS == Dirty) || (XS == Dirty) ||
++        // (VS == Dirty).  Recompute on every read so a transition back to a
++        // clean/initial/off state cannot leave a stale SD behind.
++        const uint64_t raw = readRaw(which);
++        CSR_AGENT::MSTATUS mstatus{m.read_mod != nullptr ? m.read_mod(raw) : raw};
++        mstatus.SD = (uint64_t(mstatus.FS) == 3)
++                  || (uint64_t(mstatus.XS) == 3)
++                  || (uint64_t(mstatus.VS) == 3);
++        return mstatus.data;
++    }
+     if (which == CsrIndex::MTOPI) return readMtopi();
+     if (which == CsrIndex::VSIE)  return readVsie();
+     if (which == CsrIndex::VSIP)  return readVsip();
+diff --git a/src/isa_riscv/CsrModule.hpp b/src/isa_riscv/CsrModule.hpp
+index 7aa54ff..f3d6935 100644
+--- a/src/isa_riscv/CsrModule.hpp
++++ b/src/isa_riscv/CsrModule.hpp
+@@ -238,6 +238,15 @@ public:
+     }
+     void clearPendingSideEffects() noexcept { pending_side_effects.clear(); }
+ 
++    // Public probe for "would a write to this CSR be rejected right now?".
++    // The multi-core execute stage uses it to raise ILLEGAL_INSTRUCTION at
++    // execute time for a write to a read-only CSR (what the RTL does at
++    // dispatch) instead of deferring the rejection to writeBack().
++    bool writeRejected(CsrIndex which, PrivLevel priv) const
++    {
++        return !csrAccessLegal(which, priv, /*is_write=*/true);
++    }
++
+ private:
+     // Unified accessibility check, fired by both readVerified and writeVerified.
+     // Check order:
+diff --git a/src/isa_riscv/ISA_RISCV.cpp b/src/isa_riscv/ISA_RISCV.cpp
+index 9da703a..0767d2f 100644
+--- a/src/isa_riscv/ISA_RISCV.cpp
++++ b/src/isa_riscv/ISA_RISCV.cpp
+@@ -1,3 +1,5 @@
++#include <cstdio>
++#include <cstdlib>
+ #include "ISA_RISCV.hpp"
+ 
+ #include <map>
+diff --git a/src/isa_riscv/ISA_RISCV.hpp b/src/isa_riscv/ISA_RISCV.hpp
+index 44d6cf5..dd9b258 100644
+--- a/src/isa_riscv/ISA_RISCV.hpp
++++ b/src/isa_riscv/ISA_RISCV.hpp
+@@ -486,9 +486,16 @@ int process_mem_load(MemoryType& momory, ISA_RISCV::MemReq& mem,
+         mem.mem_op = ISA_RISCV::MemOpType::STORE;
+         break;
+     case ISA_RISCV::MemOpType::STORE_CND:
+-        if (reserve.valid && reserve.address == mem.address)
++    {
++        // Reservation granularity: the DUT cache tracks a 64-byte line
++        // (reservation_line_q == pa[55:6]), so an SC matches when its
++        // address is in the same line as the LR.
++        const bool success = reserve.valid &&
++                             ((reserve.address >> 6) == (mem.address >> 6));
++        // Every completed SC invalidates the hart's reservation.
++        reserve.valid = false;
++        if (success)
+         {
+-            reserve.valid = false;
+             rd.data       = 0;                          // SC success
+             mem.mem_op    = ISA_RISCV::MemOpType::STORE; // hand write to store side
+         }
+@@ -498,6 +505,7 @@ int process_mem_load(MemoryType& momory, ISA_RISCV::MemReq& mem,
+             mem.mem_op = ISA_RISCV::MemOpType::NOOP;     // drain-but-don't-write
+         }
+         break;
++    }
+     case ISA_RISCV::MemOpType::STORE:
+     case ISA_RISCV::MemOpType::HSV_STORE:
+     case ISA_RISCV::MemOpType::CBO_ZERO:
+diff --git a/src/isa_riscv/IsaReqs.hpp b/src/isa_riscv/IsaReqs.hpp
+index f410c9b..b462763 100644
+--- a/src/isa_riscv/IsaReqs.hpp
++++ b/src/isa_riscv/IsaReqs.hpp
+@@ -8,6 +8,8 @@
+  * as archs supports these requests
+  */
+ 
++#include <cstdio>
++#include <cstdlib>
+ #include <cstdint>
+ 
+ #include "utils/utils.hpp"
+@@ -143,7 +145,10 @@ struct TrapInfo
+     bool     gva       = false;
+     bool     valid     = false;
+ 
+-    void trigger(TrapType trap, uint64_t tvalue) { trap_type=trap; tval=tvalue; valid=true; }
++    void trigger(TrapType trap, uint64_t tvalue)
++    {
++        trap_type=trap; tval=tvalue; valid=true;
++    }
+     void triggerGuest(TrapType trap, uint64_t tvalue, uint64_t tvalue2)
+     {
+         trap_type = trap;
+diff --git a/src/isa_riscv/SpecCore.cpp b/src/isa_riscv/SpecCore.cpp
+index 5b54b95..04e7961 100644
+--- a/src/isa_riscv/SpecCore.cpp
++++ b/src/isa_riscv/SpecCore.cpp
+@@ -1,3 +1,5 @@
++#include <cstdio>
++#include <cstdlib>
+ #include "isa_riscv/SpecCore.hpp"
+ 
+ #include <algorithm>
+diff --git a/src/libs/IsaApi.h b/src/libs/IsaApi.h
+index 6c9b570..0c2823e 100644
+--- a/src/libs/IsaApi.h
++++ b/src/libs/IsaApi.h
+@@ -253,6 +253,17 @@ uint64_t funcMultiCore_getCoreSpecPc    (const FuncMultiCore* sim_ptr, size_t co
+ uint64_t funcMultiCore_getCoreCommittedPc(const FuncMultiCore* sim_ptr, size_t core_id);
+ uint64_t funcMultiCore_getCsrValue(const FuncMultiCore* sim_ptr, size_t core_id, uint16_t csr_idx);
+ uint8_t  funcMultiCore_getPriv(const FuncMultiCore* sim_ptr, size_t core_id);
++/* setCounterCsr: co-simulation hook for the cycle counters.
++ *
++ * A step-accurate reference derives retirement counts exactly but cannot derive
++ * cycle counts, so a co-simulation harness may hand the RTL's retired counter
++ * value to the model before stepping the instruction that reads it.  Only the
++ * cycle counters are accepted (MCYCLE 0xB00 and its read-only alias CYCLE
++ * 0xC00, which share one storage slot); any other CSR is refused with -1 so a
++ * harness bug cannot inject architectural state.
++ * Returns 0 on success, -1 on rejection. */
++int funcMultiCore_setCounterCsr(FuncMultiCore* sim_ptr, size_t core_id,
++                                uint16_t csr_idx, uint64_t value);
+ 
+ /* ---------- configuration ---------- */
+ int  funcMultiCore_parseIsaString       (FuncMultiCore* sim_ptr, const char* isa_string);
+diff --git a/src/libs/lib_FuncMultiCore.cpp b/src/libs/lib_FuncMultiCore.cpp
+index 55c088a..624a73b 100644
+--- a/src/libs/lib_FuncMultiCore.cpp
++++ b/src/libs/lib_FuncMultiCore.cpp
+@@ -408,6 +408,39 @@ uint64_t funcMultiCore_getCsrValue(const FuncMultiCore* sim_ptr, size_t core_id,
+     return c->csr.read(csr_idx);
+ }
+ 
++// Co-simulation hook: the RTL is the source of truth for the cycle counters.
++// A step-accurate model cannot derive time, so the harness feeds the retired
++// value in.  Only MCYCLE (0xB00) and its read-only alias CYCLE (0xC00) are
++// accepted; both indices share one canonical storage slot, so the write lands
++// in MCYCLE either way.  Everything else is refused, which keeps a harness bug
++// from becoming an architectural-state injection.
++int funcMultiCore_setCounterCsr(FuncMultiCore* sim_ptr, size_t core_id,
++                                uint16_t csr_idx, uint64_t value)
++{
++    if (!sim_ptr) return -1;
++    if (core_id >= sim_ptr->coreCount()) {
++        std::cerr << "[funcMultiCore_setCounterCsr] core_id=" << core_id
++                  << " out of range [0," << sim_ptr->coreCount() << ")" << std::endl;
++        return -1;
++    }
++    if (csr_idx != static_cast<uint16_t>(ISA_RISCV::CsrIndex::MCYCLE) &&
++        csr_idx != static_cast<uint16_t>(ISA_RISCV::CsrIndex::CYCLE)) {
++        std::cerr << "[funcMultiCore_setCounterCsr] csr=0x" << std::hex << csr_idx
++                  << " refused: only mcycle(0xB00)/cycle(0xC00) are environment-provided"
++                  << std::dec << std::endl;
++        return -1;
++    }
++    // The DUT owns time; the model must not advance mcycle on its own while
++    // cosim feeds the architectural value. Inhibiting cycle counting (bit 0 of
++    // mcountinhibit) keeps the injected value stable until the next read.
++    // instret (bit 2) is deliberately left counting: it stays comparable.
++    auto& csr = sim_ptr->getCore(core_id).csr;
++    csr.writeDirect(ISA_RISCV::CsrIndex::MCOUNTINHIBIT,
++                    csr.readDirect(ISA_RISCV::CsrIndex::MCOUNTINHIBIT) | 0x1ULL);
++    csr.writeDirect(ISA_RISCV::CsrIndex::MCYCLE, value);
++    return 0;
++}
++
+ uint8_t funcMultiCore_getPriv(const FuncMultiCore* sim_ptr, size_t core_id)
+ {
+     const SpecCore* c = core_ptr_or_warn(sim_ptr, core_id, "funcMultiCore_getPriv");
+@@ -1035,6 +1068,32 @@ IsaApiInsnMetadata funcMultiCore_getInsnMetadata(const FuncMultiCore* sim_ptr,
+     // with the architectural recovery encoding.
+     else if (e->insn.insn_type == ISA_RISCV::Mnemonics::FENCE_I)
+         result.recovery_kind = 4;
++    // SFENCE.VMA changes no architectural state, but the RTL retires it and
++    // raises a commit-then-flush so the frontend drops its ITLB (be_sfence
++    // rides that redirect cycle).  Classified like FENCE.I above so the
++    // reference kind agrees with the RTL recovery encoding (6).
++    else if (e->insn.insn_type == ISA_RISCV::Mnemonics::SFENCE_VMA)
++        result.recovery_kind = 6;
++    // A CSR access to satp (0x180) or to the PMP block (pmpcfg0-3 / pmpaddr0-63,
++    // 0x3A0-0x3EF) can change the fetch translation or the permission context.
++    // The RTL marks those at dispatch and retires them commit-then-flush, so it
++    // reports the same kind 6 as SFENCE.VMA.  Read or write makes no difference
++    // there; matching the address alone keeps this table in step with the RTL.
++    else if ((e->insn.insn_type == ISA_RISCV::Mnemonics::CSRRW ||
++              e->insn.insn_type == ISA_RISCV::Mnemonics::CSRRS ||
++              e->insn.insn_type == ISA_RISCV::Mnemonics::CSRRC ||
++              e->insn.insn_type == ISA_RISCV::Mnemonics::CSRRWI ||
++              e->insn.insn_type == ISA_RISCV::Mnemonics::CSRRSI ||
++              e->insn.insn_type == ISA_RISCV::Mnemonics::CSRRCI) &&
++             ((e->insn.inst_op.csr() == 0x180) ||
++              (e->insn.inst_op.csr() >= 0x3A0 && e->insn.inst_op.csr() <= 0x3EF)))
++        result.recovery_kind = 6;
++    // WFI is a serial instruction in the RTL: it retires, then the pipeline is
++    // flushed and the frontend restarts at pc+4 (no interrupt is delivered by
++    // the flush itself).  The RTL reports the generic serial recovery kind 6,
++    // the same one SFENCE.VMA and the satp/PMP CSR writes use.
++    else if (e->insn.insn_type == ISA_RISCV::Mnemonics::WFI)
++        result.recovery_kind = 6;
+     else if (e->insn.output.dir.redirect) {
+         switch (e->insn.insn_type) {
+         case ISA_RISCV::Mnemonics::MRET: result.recovery_kind = 2; break;

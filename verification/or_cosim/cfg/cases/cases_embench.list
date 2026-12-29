@@ -1,0 +1,29 @@
+# expected=19
+# Embench-IoT binaries built for the orbe-baremetal runtime.
+# Entries are bare file names (the ELFs carry no extension), so CASE_ROOT must point at
+# the directory that holds them. The 19 ELFs ship with this environment in
+#   cfg/cases/embench_baremetal/            (next to this list; MANIFEST.sha256 included)
+# and scripts/regress_embench.sh picks that directory up automatically. An external
+# bare-metal image tree can still be used by exporting CASE_ROOT explicitly:
+#   CASE_ROOT=<...>/testcases/embench/orbe-baremetal
+# Every benchmark self-checks through verify_benchmark(); a nonzero exit makes
+# the HTIF report a failure, so regress.sh's is_good=1 check is sufficient.
+aha-mont64
+crc32
+depthconv
+edn
+huffbench
+matmult-int
+md5sum
+nettle-aes
+nettle-sha256
+nsichneu
+picojpeg
+qrduino
+sglib-combined
+slre
+statemate
+tarfind
+ud
+wikisort
+xgboost

@@ -1,0 +1,41 @@
+# Fault-injection knobs for the WMB full-line check and the dirty-line writeback check.
+# Apply inside or_cosim:  git apply -p0 <this file>   (or: patch -p0 < this)
+--- tb/top/cache_edge_observer.svh
++++ /work/home/danielle/inject-test/v5-inj/or_cosim/tb/top/cache_edge_observer.svh
+@@ -1,6 +1,8 @@
+ // Passive edge observations. The class consumes these at the following negedge;
+ // external responses may change ready after an earlier negedge sample.
+ logic [$clog2(params_pkg::WMB_DEPTH)-1:0] observed_wmb_index;
++logic obs_inject_wmb;
++initial obs_inject_wmb = $test$plusargs("WMB_INJECT");
+ always @(posedge clk) begin
+   dc_lsu_observed.rst_n <= lsu_vif.rst_n;
+   dc_lsu_observed.global_flush_late <= lsu_vif.global_flush_late;
+@@ -55,4 +57,6 @@
+   #1ps;
+   dc_mem_vif.wmb_stored_line = `DC_SCOPE.WMB.entry_q[observed_wmb_index].line;
+   dc_mem_vif.wmb_stored_pa_line = `DC_SCOPE.WMB.entry_q[observed_wmb_index].pa_line;
++  // FAULT INJECTION (+WMB_INJECT): corrupt one bit of the observed WMB line.
++  if (obs_inject_wmb) dc_mem_vif.wmb_stored_line[0] = ~dc_mem_vif.wmb_stored_line[0];
+ end
+--- tb/top/v5_dut_glue.svh
++++ /work/home/danielle/inject-test/v5-inj/or_cosim/tb/top/v5_dut_glue.svh
+@@ -90,6 +90,8 @@
+   logic                                       l1d_l2_wdat_vld, l1d_l2_wdat_rdy;
+   logic [params_pkg::MSHR_ID_W-1:0]           l1d_l2_wdat_id;
+   logic [params_pkg::LINE_W-1:0]              l1d_l2_wdat_data;
++  logic                                       v5_inject_evict;
++  initial v5_inject_evict = $test$plusargs("EVICT_INJECT");
+   logic                                       l1d_l2_resp_vld, l1d_l2_resp_type;
+   logic [params_pkg::MSHR_ID_W-1:0]           l1d_l2_resp_id;
+   logic [params_pkg::LINE_W-1:0]              l1d_l2_resp_data;
+@@ -419,7 +421,8 @@
+ 
+   assign dc_raw_vif.evict_vld      = l1d_l2_wdat_vld;
+   assign dc_raw_vif.evict_pa_line  = l1d_l2_req_pa_line;
+-  assign dc_raw_vif.evict_data     = l1d_l2_wdat_data;
++  // FAULT INJECTION (+EVICT_INJECT): corrupt one bit of the dirty-line writeback.
++  assign dc_raw_vif.evict_data     = l1d_l2_wdat_data ^ {{(params_pkg::LINE_W-1){1'b0}}, v5_inject_evict};
+   assign dc_raw_vif.evict_ready    = dc_mem_vif.evict_ready;
+ 
+   assign dc_raw_vif.ptw_req_vld    = 1'b0;

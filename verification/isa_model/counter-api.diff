@@ -1,0 +1,99 @@
+diff --git a/src/libs/IsaApi.h b/src/libs/IsaApi.h
+index 6c9b570..0c2823e 100644
+--- a/src/libs/IsaApi.h
++++ b/src/libs/IsaApi.h
+@@ -253,6 +253,17 @@ uint64_t funcMultiCore_getCoreSpecPc    (const FuncMultiCore* sim_ptr, size_t co
+ uint64_t funcMultiCore_getCoreCommittedPc(const FuncMultiCore* sim_ptr, size_t core_id);
+ uint64_t funcMultiCore_getCsrValue(const FuncMultiCore* sim_ptr, size_t core_id, uint16_t csr_idx);
+ uint8_t  funcMultiCore_getPriv(const FuncMultiCore* sim_ptr, size_t core_id);
++/* setCounterCsr: co-simulation hook for the cycle counters.
++ *
++ * A step-accurate reference derives retirement counts exactly but cannot derive
++ * cycle counts, so a co-simulation harness may hand the RTL's retired counter
++ * value to the model before stepping the instruction that reads it.  Only the
++ * cycle counters are accepted (MCYCLE 0xB00 and its read-only alias CYCLE
++ * 0xC00, which share one storage slot); any other CSR is refused with -1 so a
++ * harness bug cannot inject architectural state.
++ * Returns 0 on success, -1 on rejection. */
++int funcMultiCore_setCounterCsr(FuncMultiCore* sim_ptr, size_t core_id,
++                                uint16_t csr_idx, uint64_t value);
+ 
+ /* ---------- configuration ---------- */
+ int  funcMultiCore_parseIsaString       (FuncMultiCore* sim_ptr, const char* isa_string);
+diff --git a/src/libs/lib_FuncMultiCore.cpp b/src/libs/lib_FuncMultiCore.cpp
+index 55c088a..624a73b 100644
+--- a/src/libs/lib_FuncMultiCore.cpp
++++ b/src/libs/lib_FuncMultiCore.cpp
+@@ -408,6 +408,39 @@ uint64_t funcMultiCore_getCsrValue(const FuncMultiCore* sim_ptr, size_t core_id,
+     return c->csr.read(csr_idx);
+ }
+ 
++// Co-simulation hook: the RTL is the source of truth for the cycle counters.
++// A step-accurate model cannot derive time, so the harness feeds the retired
++// value in.  Only MCYCLE (0xB00) and its read-only alias CYCLE (0xC00) are
++// accepted; both indices share one canonical storage slot, so the write lands
++// in MCYCLE either way.  Everything else is refused, which keeps a harness bug
++// from becoming an architectural-state injection.
++int funcMultiCore_setCounterCsr(FuncMultiCore* sim_ptr, size_t core_id,
++                                uint16_t csr_idx, uint64_t value)
++{
++    if (!sim_ptr) return -1;
++    if (core_id >= sim_ptr->coreCount()) {
++        std::cerr << "[funcMultiCore_setCounterCsr] core_id=" << core_id
++                  << " out of range [0," << sim_ptr->coreCount() << ")" << std::endl;
++        return -1;
++    }
++    if (csr_idx != static_cast<uint16_t>(ISA_RISCV::CsrIndex::MCYCLE) &&
++        csr_idx != static_cast<uint16_t>(ISA_RISCV::CsrIndex::CYCLE)) {
++        std::cerr << "[funcMultiCore_setCounterCsr] csr=0x" << std::hex << csr_idx
++                  << " refused: only mcycle(0xB00)/cycle(0xC00) are environment-provided"
++                  << std::dec << std::endl;
++        return -1;
++    }
++    // The DUT owns time; the model must not advance mcycle on its own while
++    // cosim feeds the architectural value. Inhibiting cycle counting (bit 0 of
++    // mcountinhibit) keeps the injected value stable until the next read.
++    // instret (bit 2) is deliberately left counting: it stays comparable.
++    auto& csr = sim_ptr->getCore(core_id).csr;
++    csr.writeDirect(ISA_RISCV::CsrIndex::MCOUNTINHIBIT,
++                    csr.readDirect(ISA_RISCV::CsrIndex::MCOUNTINHIBIT) | 0x1ULL);
++    csr.writeDirect(ISA_RISCV::CsrIndex::MCYCLE, value);
++    return 0;
++}
++
+ uint8_t funcMultiCore_getPriv(const FuncMultiCore* sim_ptr, size_t core_id)
+ {
+     const SpecCore* c = core_ptr_or_warn(sim_ptr, core_id, "funcMultiCore_getPriv");
+@@ -1035,6 +1068,32 @@ IsaApiInsnMetadata funcMultiCore_getInsnMetadata(const FuncMultiCore* sim_ptr,
+     // with the architectural recovery encoding.
+     else if (e->insn.insn_type == ISA_RISCV::Mnemonics::FENCE_I)
+         result.recovery_kind = 4;
++    // SFENCE.VMA changes no architectural state, but the RTL retires it and
++    // raises a commit-then-flush so the frontend drops its ITLB (be_sfence
++    // rides that redirect cycle).  Classified like FENCE.I above so the
++    // reference kind agrees with the RTL recovery encoding (6).
++    else if (e->insn.insn_type == ISA_RISCV::Mnemonics::SFENCE_VMA)
++        result.recovery_kind = 6;
++    // A CSR access to satp (0x180) or to the PMP block (pmpcfg0-3 / pmpaddr0-63,
++    // 0x3A0-0x3EF) can change the fetch translation or the permission context.
++    // The RTL marks those at dispatch and retires them commit-then-flush, so it
++    // reports the same kind 6 as SFENCE.VMA.  Read or write makes no difference
++    // there; matching the address alone keeps this table in step with the RTL.
++    else if ((e->insn.insn_type == ISA_RISCV::Mnemonics::CSRRW ||
++              e->insn.insn_type == ISA_RISCV::Mnemonics::CSRRS ||
++              e->insn.insn_type == ISA_RISCV::Mnemonics::CSRRC ||
++              e->insn.insn_type == ISA_RISCV::Mnemonics::CSRRWI ||
++              e->insn.insn_type == ISA_RISCV::Mnemonics::CSRRSI ||
++              e->insn.insn_type == ISA_RISCV::Mnemonics::CSRRCI) &&
++             ((e->insn.inst_op.csr() == 0x180) ||
++              (e->insn.inst_op.csr() >= 0x3A0 && e->insn.inst_op.csr() <= 0x3EF)))
++        result.recovery_kind = 6;
++    // WFI is a serial instruction in the RTL: it retires, then the pipeline is
++    // flushed and the frontend restarts at pc+4 (no interrupt is delivered by
++    // the flush itself).  The RTL reports the generic serial recovery kind 6,
++    // the same one SFENCE.VMA and the satp/PMP CSR writes use.
++    else if (e->insn.insn_type == ISA_RISCV::Mnemonics::WFI)
++        result.recovery_kind = 6;
+     else if (e->insn.output.dir.redirect) {
+         switch (e->insn.insn_type) {
+         case ISA_RISCV::Mnemonics::MRET: result.recovery_kind = 2; break;
