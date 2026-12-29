@@ -1,4 +1,4 @@
-# verification — core-internal cosim environment
+# Verification — core-internal cosim environment
 
 This snapshot is **self-contained**: RTL + testbench + precompiled reference model + case lists + scripts. It can be run directly after cloning the repository.
 The only supported DUT kind is `rtl_core`; the core under test is `or_core_top` (FE + BE + Cache + MMU).
