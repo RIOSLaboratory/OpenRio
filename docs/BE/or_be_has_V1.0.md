@@ -79,7 +79,7 @@ Architectural state advances only at the commit point: register values, CSRs and
 | WB | Writeback |
 
 ## 4. Top-Level Block Diagram
-![OR_BE top-level block diagram](../../Appendix/OR_BE_ARCHITECTURE_VIEW.svg)
+![OR_BE top-level block diagram](OR_BE_ARCHITECTURE_VIEW.svg)
 
 ## 5. Pipeline Stages
 

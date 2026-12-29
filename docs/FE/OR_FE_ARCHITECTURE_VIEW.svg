@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="1820" height="712" id="d" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1820 712" role="img" aria-label="FE overview: control path and data path"><defs><marker id="m-dp" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M1 1L9 5L1 9z" fill="#1769c2"/></marker><marker id="m-cp" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M1 1L9 5L1 9z" fill="#c2570a"/></marker></defs>
+<style><![CDATA[
+svg{background:#ffffff}
+svg text{font-family:"Segoe UI","Microsoft YaHei",sans-serif}
+.name{font-size:16px;font-weight:600;fill:#1f2328}
+.stage{font-size:24px;font-weight:700;fill:#6a737d}
+.lab{font-size:13px}
+.bound{stroke:#c9cdd2;stroke-dasharray:6 6}
+.box-m{fill:#f6f8fa;stroke:#1f2328;stroke-width:1.5}
+.box-r{fill:#d9dde2;stroke:#1f2328;stroke-width:1.5}
+.box-c{fill:#fff3e6;stroke:#1f2328;stroke-width:1.5}
+.box-x{fill:#fff;stroke:#6a737d;stroke-width:1.2;stroke-dasharray:5 4}
+]]></style>
+<rect x="0" y="0" width="1820" height="712" fill="#ffffff"/>
+<line x1="1790" y1="142" x2="1790" y2="668" class="bound"/>
+<text x="130" y="700" class="stage" text-anchor="middle">S0</text>
+<text x="535" y="700" class="stage" text-anchor="middle">S1</text>
+<text x="985" y="700" class="stage" text-anchor="middle">S2</text>
+<text x="1397" y="700" class="stage" text-anchor="middle">S3</text>
+<text x="1710" y="700" class="stage" text-anchor="middle">IB</text>
+<rect x="20" y="205" width="120" height="185" rx="5" class="box-m"/>
+<text x="80.0" y="303.5" class="name" text-anchor="middle">PC_GEN</text>
+<rect x="170" y="250" width="390" height="80" rx="5" class="box-m"/>
+<text x="400" y="296.0" class="name" text-anchor="middle">ICache</text>
+<rect x="290" y="362" width="90" height="34" rx="5" class="box-x"/>
+<text x="335.0" y="385.0" class="name" text-anchor="middle" style="font-size:14px">NoC / IO</text>
+<rect x="470" y="390" width="150" height="60" rx="5" class="box-m"/>
+<text x="545.0" y="426.0" class="name" text-anchor="middle">ITLB</text>
+<rect x="560" y="492" width="70" height="34" rx="5" class="box-x"/>
+<text x="595.0" y="515.0" class="name" text-anchor="middle" style="font-size:14px">MMU</text>
+<rect x="640" y="160" width="340" height="65" rx="5" class="box-m"/>
+<text x="720" y="198.5" class="name" text-anchor="middle">L1BTB</text>
+<rect x="880" y="262" width="130" height="60" rx="5" class="box-m"/>
+<text x="945.0" y="298.0" class="name" text-anchor="middle">PREDECODE</text>
+<rect x="880" y="384" width="165" height="60" rx="5" class="box-m"/>
+<text x="962.5" y="420.0" class="name" text-anchor="middle" style="font-size:15px">INSTR_DATA_EXPAND</text>
+<rect x="1260" y="262" width="120" height="42" rx="5" class="box-m"/>
+<text x="1320.0" y="289.0" class="name" text-anchor="middle">RAS</text>
+<rect x="1260" y="352" width="120" height="42" rx="5" class="box-m"/>
+<text x="1320.0" y="379.0" class="name" text-anchor="middle" style="font-size:15px">DIRECT_JUMP</text>
+<rect x="1450" y="262" width="130" height="208" rx="5" class="box-m"/>
+<text x="1515.0" y="372.0" class="name" text-anchor="middle">PRECHECK</text>
+<rect x="1480" y="160" width="100" height="54" rx="5" class="box-m"/>
+<text x="1530.0" y="193.0" class="name" text-anchor="middle">BPF</text>
+<rect x="1640" y="262" width="140" height="208" rx="5" class="box-m"/>
+<text x="1710.0" y="372.0" class="name" text-anchor="middle">IB</text>
+<rect x="1700" y="22" width="80" height="48" rx="5" class="box-x"/>
+<text x="1740.0" y="52.0" class="name" text-anchor="middle">BE</text>
+<rect x="1490" y="22" width="90" height="48" rx="5" class="box-m"/>
+<text x="1535.0" y="52.0" class="name" text-anchor="middle">MISC</text>
+<rect x="400" y="78" width="170" height="32" rx="5" class="box-c"/>
+<text x="485.0" y="100.0" class="name" text-anchor="middle">FLUSH_CONTROL</text>
+<rect x="20" y="580" width="190" height="60" rx="5" class="box-c"/>
+<text x="115.0" y="616.0" class="name" text-anchor="middle">pip0_ctrl</text>
+<rect x="300" y="580" width="470" height="60" rx="5" class="box-c"/>
+<text x="535.0" y="616.0" class="name" text-anchor="middle">pip1_ctrl</text>
+<rect x="860" y="580" width="250" height="60" rx="5" class="box-c"/>
+<text x="985.0" y="616.0" class="name" text-anchor="middle">pip2_ctrl</text>
+<rect x="1200" y="580" width="420" height="60" rx="5" class="box-c"/>
+<text x="1410.0" y="616.0" class="name" text-anchor="middle">pip3_ctrl</text>
+<rect x="240" y="150" width="30" height="390" rx="3" class="box-r"/>
+<text x="255.0" y="483" class="name" text-anchor="middle" transform="rotate(-90 255.0 478)" style="font-size:14px">S0-S1 pipe reg</text>
+<rect x="800" y="150" width="30" height="390" rx="3" class="box-r"/>
+<text x="815.0" y="445" class="name" text-anchor="middle" transform="rotate(-90 815.0 440)" style="font-size:14px">S1-S2 pipe reg</text>
+<rect x="1140" y="196" width="30" height="344" rx="3" class="box-r"/>
+<text x="1155.0" y="491" class="name" text-anchor="middle" transform="rotate(-90 1155.0 486)" style="font-size:14px">S2-S3 pipe reg</text>
+<path d="M140 225L234 225" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="187" y="219" class="lab dp" text-anchor="middle" fill="#1769c2">output pc</text>
+<path d="M140 290L164 290" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="152" y="284" class="lab dp" text-anchor="middle" fill="#1769c2">pc</text>
+<path d="M270 190L634 190" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="450" y="184" class="lab dp" text-anchor="middle" fill="#1769c2">pc</text>
+<path d="M270 420L464 420" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="400" y="414" class="lab dp" text-anchor="middle" fill="#1769c2">pc</text>
+<path d="M515 390L515 336" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="509" y="366" class="lab dp" text-anchor="end" fill="#1769c2">output tag</text>
+<path d="M560 290L794 290" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="748" y="284" class="lab dp" text-anchor="middle" fill="#1769c2">output line</text>
+<path d="M830 292L874 292" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="852" y="286" class="lab dp" text-anchor="middle" fill="#1769c2">line</text>
+<path d="M830 414L874 414" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="852" y="408" class="lab dp" text-anchor="middle" fill="#1769c2">line</text>
+<path d="M945 322L945 378" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="952" y="355" class="lab dp" text-anchor="start" fill="#1769c2">xline half</text>
+<path d="M1010 292L1134 292" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="1072" y="286" class="lab dp" text-anchor="middle" fill="#1769c2">decoded line</text>
+<path d="M1045 414L1134 414" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="1090" y="408" class="lab dp" text-anchor="middle" fill="#1769c2">expanded line</text>
+<path d="M980 212L1134 212" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="1057" y="206" class="lab dp" text-anchor="middle" fill="#1769c2">prediction</text>
+<path d="M1170 283L1254 283" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="1212" y="277" class="lab dp" text-anchor="middle" fill="#1769c2">decoded line</text>
+<path d="M1170 373L1254 373" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="1212" y="367" class="lab dp" text-anchor="middle" fill="#1769c2">decoded line</text>
+<path d="M1170 430L1444 430" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="1307" y="424" class="lab dp" text-anchor="middle" fill="#1769c2">decoded / expanded line, prediction</text>
+<path d="M1380 373L1444 373" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="1412" y="367" class="lab dp" text-anchor="middle" fill="#1769c2">target</text>
+<path d="M1386 283L1444 283" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#m-dp)" marker-end="url(#m-dp)"/>
+<text x="1415" y="277" class="lab dp" text-anchor="middle" fill="#1769c2">target</text>
+<text x="1415" y="299" class="lab dp" text-anchor="middle" fill="#1769c2">push / pop</text>
+<path d="M1580 366L1634 366" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="1607" y="344" class="lab dp" text-anchor="middle" fill="#1769c2">send</text>
+<text x="1607" y="358" class="lab dp" text-anchor="middle" fill="#1769c2">instructions</text>
+<path d="M1780 366L1820 366" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="1800" y="360" class="lab dp" text-anchor="middle" fill="#1769c2">dequeue</text>
+<path d="M1510 262L1510 220" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="1516" y="245" class="lab dp" text-anchor="start" fill="#1769c2">metadata</text>
+<path d="M270 468L794 468" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="350" y="462" class="lab dp" text-anchor="middle" fill="#1769c2">pc</text>
+<path d="M830 468L1134 468" class="dp" fill="none" stroke="#1769c2" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-dp)"/>
+<text x="982" y="462" class="lab dp" text-anchor="middle" fill="#1769c2">pc, fetch exception</text>
+<path d="M1490 34L90 34L90 199" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<path d="M1462 262L1462 34" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="1462" cy="34" r="4" class="cp" fill="#c2570a"/>
+<path d="M950 160L950 34" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="950" cy="34" r="4" class="cp" fill="#c2570a"/>
+<path d="M485 34L485 72" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<circle cx="485" cy="34" r="4" class="cp" fill="#c2570a"/>
+<text x="100" y="27" class="lab cp" text-anchor="start" fill="#c2570a">redirect，优先级 BE &gt; PRECHECK &gt; L1BTB</text>
+<text x="1484" y="25" class="lab cp" text-anchor="end" fill="#c2570a">send BE redirect</text>
+<text x="1456" y="246" class="lab cp" text-anchor="end" fill="#c2570a">send redirect</text>
+<text x="956" y="150" class="lab cp" text-anchor="start" fill="#c2570a">send redirect</text>
+<path d="M1490 58L316 58L316 244" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<path d="M1320 58L1320 256" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<circle cx="1320" cy="58" r="4" class="cp" fill="#c2570a"/>
+<text x="1326" y="52" class="lab cp" text-anchor="start" fill="#c2570a">send commit</text>
+<path d="M850 58L850 154" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<circle cx="850" cy="58" r="4" class="cp" fill="#c2570a"/>
+<text x="856" y="52" class="lab cp" text-anchor="start" fill="#c2570a">send fence.i</text>
+<path d="M606 58L606 384" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<circle cx="606" cy="58" r="4" class="cp" fill="#c2570a"/>
+<text x="612" y="52" class="lab cp" text-anchor="start" fill="#c2570a">send sfence</text>
+<text x="322" y="52" class="lab cp" text-anchor="start" fill="#c2570a">send fence.i</text>
+<path d="M1535 70L1535 154" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="1541" y="118" class="lab cp" text-anchor="start" fill="#c2570a">send commit</text>
+<path d="M1700 46L1586 46" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="1643" y="40" class="lab cp" text-anchor="middle" fill="#c2570a">redirect</text>
+<text x="1643" y="62" class="lab cp" text-anchor="middle" fill="#c2570a">commit</text>
+<path d="M485 110L485 128" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="485" cy="128" r="4" class="cp" fill="#c2570a"/>
+<path d="M255 128L1282 128" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M255 128L255 144" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<path d="M292 128L292 244" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<circle cx="292" cy="128" r="4" class="cp" fill="#c2570a"/>
+<path d="M590 128L590 384" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<circle cx="590" cy="128" r="4" class="cp" fill="#c2570a"/>
+<path d="M815 128L815 144" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<circle cx="815" cy="128" r="4" class="cp" fill="#c2570a"/>
+<path d="M1155 128L1155 190" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<circle cx="1155" cy="128" r="4" class="cp" fill="#c2570a"/>
+<path d="M1282 128L1282 256" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="476" y="123" class="lab cp" text-anchor="end" fill="#c2570a">send flush</text>
+<text x="1276" y="122" class="lab cp" text-anchor="end" fill="#c2570a">send recover</text>
+<path d="M1480 176L986 176" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="1215" y="170" class="lab cp" text-anchor="middle" fill="#c2570a">emit upd</text>
+<path d="M1600 580L1600 187L1586 187" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="1606" y="205" class="lab cp" text-anchor="start" fill="#c2570a">allocate</text>
+<path d="M1740 470L1740 610L1626 610" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="1683" y="604" class="lab cp" text-anchor="middle" fill="#c2570a">IB / BPF not ready</text>
+<path d="M80 580L80 396" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="86" y="510" class="lab cp" text-anchor="start" fill="#c2570a">hsk_success</text>
+<path d="M182 580L182 336" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="176" y="450" class="lab cp" text-anchor="end" fill="#c2570a">access</text>
+<path d="M430 330L430 574" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="424" y="545" class="lab cp" text-anchor="end" fill="#c2570a">send done</text>
+<path d="M500 580L500 456" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="494" y="505" class="lab cp" text-anchor="end" fill="#c2570a">access</text>
+<path d="M535 450L535 574" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="541" y="556" class="lab cp" text-anchor="start" fill="#c2570a">send done</text>
+<path d="M700 580L700 231" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="706" y="500" class="lab cp" text-anchor="start" fill="#c2570a">access</text>
+<path d="M335 330L335 362" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#m-cp)" marker-end="url(#m-cp)"/>
+<text x="342" y="351" class="lab cp" text-anchor="start" fill="#c2570a">emit request</text>
+<path d="M590 450L590 492" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#m-cp)" marker-end="url(#m-cp)"/>
+<text x="597" y="485" class="lab cp" text-anchor="start" fill="#c2570a">emit request</text>
+<path d="M210 596L247 596L247 546" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="241" y="566" class="lab cp" text-anchor="end" fill="#c2570a">allocate</text>
+<path d="M300 596L263 596L263 546" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="269" y="566" class="lab cp" text-anchor="start" fill="#c2570a">deallocate</text>
+<path d="M300 622L216 622" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="255" y="655" class="lab cp" text-anchor="middle" fill="#c2570a">S0-S1 pipe reg</text>
+<text x="255" y="669" class="lab cp" text-anchor="middle" fill="#c2570a">not ready</text>
+<path d="M770 596L807 596L807 546" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="801" y="566" class="lab cp" text-anchor="end" fill="#c2570a">allocate</text>
+<path d="M860 596L823 596L823 546" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="829" y="566" class="lab cp" text-anchor="start" fill="#c2570a">deallocate</text>
+<path d="M860 622L776 622" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="815" y="655" class="lab cp" text-anchor="middle" fill="#c2570a">S1-S2 pipe reg</text>
+<text x="815" y="669" class="lab cp" text-anchor="middle" fill="#c2570a">not ready</text>
+<path d="M1110 596L1147 596L1147 546" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="1141" y="566" class="lab cp" text-anchor="end" fill="#c2570a">allocate</text>
+<path d="M1200 596L1163 596L1163 546" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="1169" y="566" class="lab cp" text-anchor="start" fill="#c2570a">deallocate</text>
+<path d="M1200 622L1116 622" class="cp" fill="none" stroke="#c2570a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m-cp)"/>
+<text x="1155" y="655" class="lab cp" text-anchor="middle" fill="#c2570a">S2-S3 pipe reg</text>
+<text x="1155" y="669" class="lab cp" text-anchor="middle" fill="#c2570a">not ready</text>
+</svg>
