@@ -2,111 +2,136 @@
 
 ## 1. Microarchitecture Overview
 
-OpenRio is an open-source, complete dual-issue RISC-V processor core targeting the I, M, A, F, D and C extensions; the compressed (C) extension is decoded inside the frontend. Its performance goal is comparable to the ARM Cortex-A53. Three subsystems — an instruction frontend (FE), an out-of-order execution backend (BE) and a cache subsystem — are joined by a frozen, tag-based BE↔memory interface; architectural state advances only at in-order commit.
+OpenRio is an open-source RISC-V processor core implementing RV64IMAFDC with Machine, Supervisor and User privilege modes, Sv39 virtual memory, PMP/PMA protection and precise interrupts. The core is a dual-issue, out-of-order design organized around four collaborating blocks: an in-order instruction frontend (FE), a dual-issue out-of-order backend (BE), an L1 data-cache/LSU subsystem (Cache), and a shared second-level MMU (L2TLB + Sv39 page-table walker). Architectural state advances only at in-order commit.
 
-![OR Core microarchitecture](Appendix/OR_CORE_ARCHITECTURE.svg)
+> **RTL baseline.** The architecture documents under `docs/` and the integrated RTL under `verification/src/core/` describe the current core (`or_core_top`). The original v1 snapshot is retained under `src/core/` for reference. The subsystem diagrams below are current; an updated whole-core overview diagram and an MMU block diagram are planned for a future revision.
 
 ### 1.1 Instruction Frontend
 
-The frontend fetches one 32-byte line per cycle across five stages: S0 generates the fetch PC and reads ICache and L1BTB; S1 translates through the ITLB and compares ICache tags; S2 predicts and predecodes while RVC expansion and operand extraction run in parallel; S3 prechecks and truncates; S4 enqueues up to two instructions per cycle into the backend IB.
+The frontend fetches one **16-byte line** per cycle and processes it through four in-order stages, S0–S3. S0 generates the fetch PC and issues the ICache array read. S1 translates through the 16-entry ITLB, compares ICache tags and handles hit, replay or exception. S2 predicts with the L1BTB, predecodes the eight two-byte slots, expands RVC instructions and extracts operands. S3 computes direct-jump targets, checks and corrects the prediction, and atomically hands up to two instructions to the in-frontend **Instruction Buffer (IB)** and their prediction snapshots to the BPF.
 
-The ICache is 16 KiB, 128 sets × 4 ways, VIPT with 32-byte lines; the L1BTB (256 sets × 4 ways) is the only predictor. Correction has three layers — L1BTB in S2, Precheck in S3, backend redirect at commit — which `pc_gen` arbitrates with ICache replay. The frontend holds no architectural state and no prefetch buffer, so it relies solely on the backend IB.
+The ICache is 16 KiB (64 sets × 4 ways) with 64-byte lines, VIPT; the L1BTB is 256 sets × 4 ways and is the only branch predictor. The BPF holds prediction snapshots and training updates, and a 16-entry committed/speculative RAS handles returns. Prediction correction has three layers — L1BTB in S2, PRECHECK in S3 and the backend redirect at commit — with priority BE recover > PRECHECK redirect > L1BTB redirect > sequential fetch. The 16-entry IB is the only decoupling point between frontend and backend. The frontend holds no architectural state; page-table walks, L2 refills and uncacheable IO use the shared MMU, NoC and IO interfaces.
+
+See the [Frontend HAS](docs/FE/or_fe_has_V1.0.md).
 
 ![OR frontend architecture](Appendix/OR_FE_ARCHITECTURE_VIEW.svg)
 
 ### 1.2 Out-of-Order Backend
 
-The backend executes out of order across P0–P4. An 8-entry IB buffers frontend instructions; P1 fully decodes, resolves dependencies, renames and dispatches up to two per cycle into four execution groups — G0 (ALU0/BRU, CSR, DIV), G1 (ALU1, MUL), G2 (FPU), G3 (LSU). Each group owns a single-entry issue queue and one writeback lane; wakeup is tag-based over four bypass lanes.
+The backend executes across five stages P0–P4. P0 is the frontend boundary — the backend has no instruction buffer of its own. P1 decodes, checks dependencies and dispatches up to two instructions per cycle into four execution groups: G0 (ALU0/BRU, CSR, DIV), G1 (ALU1, MUL), G2 (FPU) and G3 (LSU). Each group has a single-entry issue queue and one result lane; per-group arbiters publish results on four writeback/bypass lanes. Register renaming uses 32-entry `{busy, tag}` maps per register class, with committed values held in `INT_ARF` / `FP_ARF`; there is no separate physical register file.
 
-Renaming records producers only — one `{busy, tag}` map per register class — so there is no physical register file; architectural values live in `INT_ARF` / `FP_ARF`. A 16-entry in-flight window holds control state, result data and PC in the `scoreboard`, `Buffer` and `PC_File`. Two instructions commit in order per cycle, and every recovery event becomes a single global flush at that boundary.
+The 16-entry retirement window holds control state and results in the `CompletionScoreboard`, `Buffer` and `PC_File`. The in-order retirement unit (`IRU`) commits up to two instructions per cycle and drives precise recovery: seven recovery kinds (mispredict, exception, MRET, interrupt, FENCE.I, SRET and SFENCE.VMA) carry CSR/privilege state in `system_instruction_handler`, serialization in `SerialInstructionTracker` and one native-address debug trigger in `or_trigger`. Store and bus-load authorization is enforced at the LSU interface, and atomic, CSR, fence and WFI instructions are serialized.
+
+The current execution-unit wrappers keep the OpenRio BE pipeline contracts while using open-source operator bodies: CVA6 `multiplier` and `serdiv` for MUL/DIV, and CVFPU FPnew for the FPU. See [Third-Party Components](#6-third-party-components) below.
+
+See the [Backend HAS](docs/BE/or_be_has_V1.0.md).
 
 ![OR backend architecture](Appendix/OR_BE_ARCHITECTURE_VIEW.svg)
 
 ### 1.3 Cache Subsystem
 
-The cache subsystem provides the L1 data cache and address translation: 16 KiB, four-way, 64-byte lines, VIPT, write-back with write-allocate and tree-PLRU replacement. It accepts one request per cycle from G3 and never rejects a load; the only backpressure is a full store buffer.
+The cache subsystem (`OR_Cache`) is the memory unit of the backend: an L1 data cache with store buffer, load queue, miss handling and address translation. It accepts one request per cycle from G3 and returns results over four independent channels: writeback (CDB), bypass, ROB done and exception.
 
-Four stages E1–E4 form the datapath: address generation, D-cache/DTLB probe, AMO and forwarding confirmation, and data merge. E2–E4 never stall; a waiting request enters a 16-entry replay queue and re-issues from E1. Forwarding is confirmed twice — a byte-granular VA pre-filter in E2, an exact PA match in E3 — with priority ISB > WB > D cache. Stores commit in order through a four-entry store buffer; a two-entry MSHR with paired pending buffers handles misses; a four-entry write buffer merges by line and forwards to loads.
+The datapath has four stages E1–E4 (E2–E4 can stall). E1 admits one item per cycle into the L1D SRAM port with priority LQ reissue > BE issue > WMB write > ISB read; E2 looks up the cache and DTLB, E3 confirms forwarding and physical addresses, and E4 merges load data. The L1D is 16 KiB, four-way, 64-byte lines, 64 sets, VIPT, write-back with write-allocate and per-set PLRU replacement. Stores and atomics are buffered in a 4-entry ISB; loads use a 4-entry LQ; misses use four MSHR entries with four DPB line slots; a 4-entry write merge buffer (WMB) installs complete lines into the L1D. Store-to-load forwarding is filtered by VA offset in E2 and confirmed by PA in E3. A 16-entry DTLB handles Sv39 translations and sends misses to the shared MMU. The block also handles LR/SC reservations, AMOs, misalignment faults, uncacheable IO accesses and the unified FENCE/FENCE.I/SFENCE.VMA dirty-line sweep.
+
+See the [Cache HAS](docs/Cache/or_cache_has_V1.0.md).
 
 ![OR cache architecture](Appendix/OR_CACHE_ARCHITECTURE_VIEW.svg)
 
+### 1.4 Shared MMU
+
+`OR_MMU` is the shared second-level address-translation unit behind the frontend ITLB and the Cache DTLB. Each first-level TLB is a 16-entry fully-associative Sv39 TLB; on a miss it sends a 27-bit VPN to `MMU_Ctrl`, which arbitrates between FE and Cache (Cache has fixed priority), records the owning requester and issues one request to `or_mmu`. Only one translation is in flight at a time.
+
+`or_mmu` contains a 16-entry fully-associative L2TLB and a serial three-level Sv39 walker. L2TLB hits return the cached leaf result; misses walk the page table from `satp.PPN`, reading one 8-byte PTE at a time through the shared tagged NoC. Before each PTE read, the walker checks the read address against the shared PMP and PMA tables in an explicit check stage; PMP/PMA failure produces an access fault without a NoC read. Structural PTE faults produce page faults, and faults are never installed in the L2TLB. `sfence_vma` invalidates the L2TLB immediately and marks any in-flight walk stale. Permission checks (R/W/X, U/SUM/MXR, Svade A/D) and final TLB fills remain in the requesting ITLB/DTLB. Svpbmt, Svnapot, Svadu, hardware A/D updates and page-table writes are not implemented. There is no JTAG or configuration CSR interface on `OR_MMU`.
+
+The OR_MMU block diagram is planned for a future revision; see the [MMU HAS](docs/MMU/or_mmu_has_V1.0.md) for the text description.
+
 ## 2. Source Code
 
-All RTL is plain SystemVerilog under `src/core/`. Each subsystem has its own `<subsystem>_rtl_v1/` directory holding a `_pkg.sv` for shared types and parameters, a `_top.sv` for integration, and the leaf modules.
+### 2.1 Current integrated RTL (`verification/src/core/`)
 
-### `fe_rtl_v1/` — frontend
-
-One module per pipeline role: `pc_gen`, `icache` with `tag_compare` and `mshr`, `itlb`, `l1btb`, `predecode`, `instr_data_expand`, `direct_jump`, `ras`, `precheck` with `slot_arb`, `ib_enq_window`, plus the control-plane `be_ctrl_reg` and `flush_control`.
-
-### `be_rtl_v1/` — backend
-
-Subdirectories follow the pipeline stages.
+The current whole-core implementation is `or_core_top`, with the in-order frontend, out-of-order backend, `OR_Cache` and shared MMU integrated beside the NoC arbiter, IO arbiter, access configuration and sleep controller. The single file-list entry is `verification/src/core/core.f` (it includes `cache/cache.f`).
 
 | Directory | Contents |
 |---|---|
-| `p1/` | `IB`, `decode`, `dependency_check`, `dispatch_logic`, `INT_ARF` / `FP_ARF`, `INT_tag_mapping` / `FP_tag_mapping`, `FP_read_address_mux`, `p1_ISQ_input_mux` |
-| `p2p3/` | `ISQ_Group0`–`ISQ_Group3`, `p3_arbiter_G0` / `p3_arbiter_G1`, `FU_input_mux` |
-| `p4/` | `scoreboard`, `Buffer`, `PC_File`, `flush_model`, `SerialInstructionTracker`, `system_instruction_handler` |
-| `fu/` | `alu_simple`, `mul_simple`, `div_simple`, `csr_unit`, `fpu_simple` |
-| `lsu/` | `g3_lsu_iface` — G3's interface to the cache subsystem |
-| `pkg/` | `exe_subop_pkg`, `or_be_types_pkg` with its static checks, `fe_be_protocol_pkg`, `or_be_lsu_protocol_pkg`, `or_be_config_pkg` |
-| `top/` | `backend_top` (integration) and `isq_payload_assembly` |
+| `verification/src/core/top/` | `or_core_top`, `MMU_Ctrl`, `NoC_arb`, `or_access_config`, `or_io_arb`, `or_sleep_ctrl` |
+| `verification/src/core/fe/` | Frontend pipeline S0–S3: PC generation, ICache/ITLB/L1BTB, BPF, RAS, predecode, expand, precheck, IB and control |
+| `verification/src/core/be/` | Backend in stage directories `p1/`, `p2p3/`, `p4/`, `fu/`, `lsu/`, `pkg/`, `top/`; execution-unit wrappers are `fu/alu_simple.sv`, `fu/mul_simple.sv`, `fu/div_simple.sv`, `fu/csr_unit.sv`, `fu/fpu_simple.sv` |
+| `verification/src/core/be/fu/third_party/` | Vendored minimal open-source operator subsets (CVA6 multiplier/serdiv and CVFPU/FPnew) with provenance READMEs |
+| `verification/src/core/cache/` | `cache_top` and the E1–E4 pipeline, L1D SRAM/control, ISB, LQ, MSHR/DPB, WMB, DTLB/TMQ, EVICT, completion and IO controllers |
+| `verification/src/core/mmu/` | Shared `or_mmu` (16-entry L2TLB and Sv39 three-level walker) |
+| `verification/src/core/pkg/`, `cbb/` | Shared package definitions (`or_pmp_pkg`, `or_pma_pkg`, FE/BE interface package) and common building blocks |
 
-### `cache_rtl_v1/` — cache subsystem
+For the architecture reference, use the [Frontend HAS](docs/FE/or_fe_has_V1.0.md), [Backend HAS](docs/BE/or_be_has_V1.0.md), [Cache HAS](docs/Cache/or_cache_has_V1.0.md) and [MMU HAS](docs/MMU/or_mmu_has_V1.0.md). The subsystem overview SVGs also live beside those documents under `docs/FE/`, `docs/BE/` and `docs/Cache/`, and in `Appendix/`.
 
-`dc_agu`, `dc_dtlb`, `dc_l1d` with `dc_tag_compare`, `dc_isb`, `dc_amo_op`, `dc_mshr` with `dc_dpb`, `dc_missq`, `dc_wb`, `dc_data_merge`, `dc_ld_arb`, `dc_cdb`, `dc_flush_ctrl`, integrated by `or_cache_top`.
+### 2.2 Legacy v1 RTL (`src/core/`)
+
+The original v1 snapshot is kept under `src/core/` (`fe_rtl_v1/`, `be_rtl_v1/`, `cache_rtl_v1/`). It predates the integrated `or_core_top` and shared `OR_MMU` and is not the RTL baseline for the current HAS documents or the bundled cosim environment.
 
 ## 3. Verification
 
-Verification is a Verilator build with instruction-level co-simulation against an ISA model. The testbench is self-checking: every instruction the RTL commits is compared, one by one, against the ISA model's result, so a divergence surfaces at the committing instruction.
+The bundled core co-simulation environment is self-contained under `verification/`; see [verification/README.md](verification/README.md) for its full status, directory map and FAQ.
 
-The environment lives in `verification/orbe_bt_env/`. `tb/` holds the testbench — agents for the frontend, backend, cache and co-simulation, a checker, interfaces and packages; `dpi/` bridges SystemVerilog to the ISA model; `cfg/filelist/` holds the compile lists; `tools/` holds the two driver scripts.
+- **DUT:** the only supported DUT kind is `rtl_core`, exercising the integrated `or_core_top`.
+- **Method:** Verilator builds the RTL, and a DPI-connected ISA reference model is stepped against the instructions retired by the DUT. The testbench checks commit results, cache-line equivalence, WMB updates, CSR state and protocol events; logs are scanned for mismatches, `%Error`, assertion or DPI failures and the simulator exit code.
+- **Case suites:** 236 official RISC-V ISA ELF cases (the official list no longer contains `rv64mi-p-access`; the historical script name `regress_237.sh` is retained), 19 original Embench bare-metal benchmarks with the `mcycle`/HTIF runtime, and a 2000-case stress corpus.
+- **Recorded baseline (Verilator 5.050, tag `fuswap-div1`):** ISA `PASS=236 FAIL=0`, smoke `5/5`, Embench original `PASS=19 FAIL=0`, stress `2000/2000 PASS`. VCS was last recorded at 236/236 on the older core snapshot and has not yet been re-run for the FU-swapped core.
 
-Five DUT configurations can be built, so a subsystem can be verified in isolation:
-
-| Kind | Design under test |
-|---|---|
-| `rtl_full` (default) | BE + FE + Cache |
-| `rtl_fe` | BE + FE; the Cache is replaced by an agent |
-| `rtl_cache` | BE + Cache; the FE is replaced by an agent |
-| `rtl_v1` | BE only; FE and Cache are replaced by agents |
-| `agent` | No RTL — the agents check the environment itself |
-
-A run is judged by scanning its log for mismatches, `%Error`, assertion failures and DPI failures, together with the simulator exit code; a batch regression applies the same rule per case. Logs and summaries are written under `orbe_bt_env/sim/`, which is not checked in.
-
-The acceptance set is 216 cases: `rv64ui` 104, `rv64um` 26, `rv64ua` 38, `rv64uf` 22, `rv64ud` 24, `rv64uc` 2.
+The precompiled reference model in `verification/isa_model/` was built against glibc 2.39 and has a highest `GLIBC_2.38` symbol dependency. On a machine with an older glibc, rebuild the ISA model using the bundled `verification/isa_model/model-patches.diff` (see `verification/README.md`).
 
 ## 4. How to Start
 
-The flow is Linux-based; on Windows, use WSL. You need Verilator, a C++ toolchain, and `ripgrep` — the scripts use it to scan logs for failure keywords.
+The flow is Linux-based; on Windows, use WSL. You need Verilator (5.049/5.050 tested; the verification README states ≥ 5.020), a C++17-capable `g++` (≥ 9), `make`, Python 3 and the bundled ISA model. No RISC-V toolchain is required for the bundled prebuilt ELF cases.
 
 ```bash
-git clone --recursive https://github.com/RIOSLaboratory/OpenRio.git
-cd OpenRio/verification/orbe_bt_env
+git clone https://github.com/RIOSLaboratory/OpenRio.git
+cd OpenRio/verification
+unset CASE_ROOT                      # avoid an external case root overriding the bundled one
+export VERILATOR=/path/to/verilator  # or source your machine's environment script
+bash scripts/env_check.sh            # check toolchain, model and case lists
+bash scripts/build.sh myrun          # build the Verilator model for this tag
+bash scripts/run_smoke.sh myrun      # expected 5/5
+bash scripts/regress_237.sh myrun 16 # expected PASS=236 FAIL=0 (historical script name)
 ```
 
-Run a single case:
+A single case can be run after building a tag:
 
 ```bash
-tools/verilator_cosim.sh run --tc $ISA_MODEL_ROOT/isa_case/rv64ui/rv64ui-p-add.riscv
+bash scripts/run_one.sh rv64ua/rv64ua-v-amoadd_d.riscv myrun
 ```
 
-This builds `rtl_full` (BE + FE + Cache), runs the case, and exits non-zero on failure. `--dut-kind` selects another configuration, `--tag` names the build, `--seed` changes the random seed, and `--no-build` reuses a previous build.
-
-For a batch regression, build once under a tag and then run the case set against that build:
+The Embench suite is:
 
 ```bash
-tools/verilator_cosim.sh build --tag myrun
-tools/regress.sh rtl_full myrun 6     # <kind> <tag> <parallel jobs>
+bash scripts/regress_embench.sh myrun 16
 ```
 
-`regress.sh` runs the full 216-case set by default; pass a case list to run a subset. Per-case verdicts and totals land under `sim/verilator_<TAG>/regress/<kind>/`.
+Builds and results are written per tag under `or_cosim/sim/verilator_<tag>/`; `regress_237.sh` does not build, so run `build.sh` for each new tag first. `git submodule` initialization is not required for this flow — `third_party/riscv-tests` is kept as an optional upstream reference submodule.
 
-The ISA model is resolved in this order: a full checkout at `ISA_MODEL_ROOT`, an `isa_model/` directory found by searching upward from `verification/`, or the vendored `IsaApi.h` and `lib_ISA_api.so` under `dpi/`. The `isa_case/` test cases are not checked in — they come from the ISA model directory, so `ISA_MODEL_ROOT` must be set before a regression.
+## 5. License
+
+OpenRio is licensed under the Apache License, Version 2.0; see [LICENSE](LICENSE). Third-party files retain their upstream licenses and copyright headers as described below.
+
+## 6. Third-Party Components
+
+### 6.1 OpenHW Group operators used in the backend
+
+The current backend (`verification/src/core/be/fu/`) is the FU-swapped version. It uses open-source operator bodies from the OpenHW Group ecosystem while keeping the OpenRio wrapper interfaces, result holding and issue/writeback contracts:
+
+- **OpenHW Group CVA6** — the integer **MUL** wrapper `mul_simple.sv` uses CVA6 `multiplier` (`core/multiplier.sv`, upstream commit `bc70d82da186048a64b95060fb22f388895a2909`), and the integer **DIV** wrapper `div_simple.sv` uses CVA6 `serdiv` (`core/serdiv.sv`, same commit). The extracted files are `verification/src/core/be/fu/third_party/cva6_multiplier.sv`, `cva6_multiplier_pkg.sv` and `cva6_serdiv.sv`. They are used under the **Solderpad Hardware License v0.51 (SHL-0.51)**; the original ETH Zurich / University of Bologna and CVA6 copyright headers are retained. Changes for OpenRio are limited to module renaming, removal of the ARIANE/CVA6 configuration-package dependencies, removal of the optional carry-less-multiply branch, and parameterizing the serial-divider handshake.
+- **OpenHW Group CVFPU (FPnew)** — the floating-point wrapper `fpu_simple.sv` uses `fpnew_top` from a minimal CVFPU/FPnew subset (`verification/src/core/be/fu/third_party/cvfpu/`, upstream commit `355c388ed0899643d41194aed22d3bd2c09e84b3`). FPnew and the reused PULP `common_cells` subset are SHL-0.51; the T-Head OpenC910 DivSqrt (`ct_vfdsu_*`) and E906 clock cell are Apache License 2.0. The upstream license files are kept in that directory. OpenRio uses the RV64D configuration (`Width=64`, no vectors, NaN-boxing enabled, `THMULTI` div/sqrt) and adapts it to the existing FPU wrapper.
+
+Provenance, exact file hashes and the list of OpenRio changes are in [BE FU third-party README](verification/src/core/be/fu/third_party/README.md) and [CVFPU third-party README](verification/src/core/be/fu/third_party/cvfpu/README.md). The original behavioral execution units remain in the legacy v1 tree under `src/core/be_rtl_v1/fu/`.
+
+### 6.2 Other third-party components
+
+| Component | Location | Upstream | License / notes |
+|---|---|---|---|
+| RISC-V ISA tests | `third_party/riscv-tests/` (git submodule) | `https://github.com/riscv-software-src/riscv-tests` | BSD-3-Clause (UC Regents); optional upstream reference, not required by the bundled cosim flow. See [third_party/README.md](third_party/README.md). |
 
 ## About RIOS Lab
 
-![86831b4376ec6a9615bb54533c442366_245438239-6aae13c6-50a5-40c3-9a4e-ed4c79d41c20](https://github.com/riosmpw/GreenRio1p0/assets/100336131/a5450a30-c64f-4f84-809d-9e7c4d483ae8)
+![RIOS Lab](https://github.com/riosmpw/GreenRio1p0/assets/100336131/a5450a30-c64f-4f84-809d-9e7c4d483ae8)
 
 **Ecosystem Wants to be Free**
 

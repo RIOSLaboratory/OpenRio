@@ -1,16 +1,16 @@
-# core-cosim-fu-swap — core 内 cosim 环境（BE FU 开源算子替换版）
+# verification — core 内 cosim 环境（BE FU 开源算子替换版）
 
 本快照是**自包含**的：RTL + 测试平台 + 预编译参考模型 + 用例清单 + 脚本，克隆仓库后可直接运行。
-唯一支持的 DUT kind 是 `rtl_core`，被测整核是 `or_core_top`（FE v3 + BE v2 + Cache + MMU）。
-本目录是 `../core-cosim/` 的并列副本，区别只在 `src/core/be/fu/`：三个 BE 执行单元已换为开源算子本体
-（CVA6 `multiplier` / CVA6 `serdiv` / OpenHW CVFPU FPnew），TB、参考模型、用例、基线均与 `../core-cosim/` 相同；
-基线目录不改动。对应仓库顶层 RTL 快照为 `src/core_fu_swap/`，两者逐字节一致。
+唯一支持的 DUT kind 是 `rtl_core`，被测整核是 `or_core_top`（FE + BE + Cache + MMU）。
+当前整核 RTL 位于本目录下的 `src/core/`；其中 `src/core/be/fu/` 的三个 BE 执行单元已换为开源算子本体
+（CVA6 `multiplier` / CVA6 `serdiv` / OpenHW CVFPU FPnew），TB、参考模型、用例与基线状态见下表。
+本仓库只包含这一个 FU 替换版的整核验证环境。
 
 ## 0. 本版状态（2026-12-11 建；2026-12-18 同步 cad1 当前环境；2026-12-22 换新 core；2026-12-23 HTIF host 修复与原版 Embench 基线；2026-12-28 BE FU 开源算子替换并全量回归）
 
 | 项 | 值 |
 |---|---|
-| RTL 来源 | 仓库顶层 `src/core_fu_swap/`（与 `verification/core-cosim-fu-swap/src/core/` 逐字节一致）；基线来自 `timing-diagram-rules` 顶层 `src/core/`（tree `6aa9571d…`，最新 `95a4d19`；2026-12-22 同步），仅 BE FU 三个执行单元替换为开源算子本体 |
+| RTL 来源 | 本仓库 `verification/src/core/`（`core.f` 为编译入口）；基线来自 `timing-diagram-rules` 顶层 `src/core/`（tree `6aa9571d…`，最新 `95a4d19`；2026-12-22 同步），仅 BE FU 三个执行单元替换为开源算子本体 |
 | cache | 新版 cache RTL（`src/core/cache/`，小写模块名，顶层 `cache_top.sv`；2026-12-09 b24143a..95a4d19 生成/修正）。建快照时为 `68107d7` 旧 cache 9 文件升级 |
 | 算子替换 | `mul_simple`→CVA6 `multiplier`（`be/fu/third_party/cva6_multiplier.sv`，保留输出寄存器；固定 3 拍完成/4 拍连发间隔/`winner_grant`/`loser_hold` 不变）；`div_simple`→CVA6 `serdiv`（`third_party/cva6_serdiv.sv`，`STABLE_HANDSHAKE=1`，wrapper 四态 `IDLE/SEND/WAIT_RESULT/RESULT`，延迟随迭代次数变化）；`fpu_simple`→OpenHW CVFPU FPnew `fpnew_top`（`third_party/cvfpu/`，RV64D/EnableVectors=0/EnableNanBox=1/DivSqrtSel=THMULTI，wrapper 四态，DIV/SQRT 多周期可变延迟，fflags 按 `{NV,DZ,OF,UF,NX}` 输出） |
 | ISA 用例 | **236 条**（官方已删除 `rv64mi-p-access`） |
@@ -25,7 +25,7 @@
 
 `src/core/be/fu/` 在本快照里是**开源算子替换版**（`mul_simple`→CVA6 multiplier、`div_simple`→CVA6 serdiv、
 `fpu_simple`→CVFPU FPnew）；来源、commit、许可证与最小改动记录在 `src/core/be/fu/third_party/README.md`
-与 `third_party/cvfpu/README.md`。基线行为级版本在 `../core-cosim/src/core/be/fu/`。
+与 `third_party/cvfpu/README.md`。
 
 ## 1. 依赖
 
@@ -37,7 +37,7 @@
 ## 2. 怎么跑
 
 ```bash
-cd core-cosim-fu-swap
+cd verification
 unset CASE_ROOT                      # 避免外部环境变量把用例根指错
 export VERILATOR=/path/to/verilator   # 或 source 你机器上的环境脚本
 bash scripts/env_check.sh            # 自检：工具链 / 模型 / 清单
@@ -71,7 +71,7 @@ bash scripts/regress_237.sh <tag> 16 # 期望 PASS=236 FAIL=0
 | 现象 | 先检查 |
 |---|---|
 | `Verilator simulator executable is not readable` | 该 tag 没 build，或 build 失败；先 `bash scripts/build.sh <tag>` |
-| 加载 ISA 库报 `GLIBC_2.2x not found` | 选错 verilator/模型了：本包模型按 glibc 2.17 构建，不要混用别处更新的 `.so` |
+| 加载 ISA 库报 `GLIBC_2.2x not found` | 选错 verilator/模型了：本包模型在 glibc 2.39 构建（最高符号 `GLIBC_2.38`）；glibc 更老的机器请按 `isa_model/model-patches.diff` 重编，不要混用别处更新的 `.so` |
 | `no is_good=1 in log` | 看 `or_cosim/sim/verilator_<tag>/log/rtl_core/<case>_1/sim.log` 尾部 |
 | 用例找不到 | `CASE_ROOT` 被外部污染；`unset CASE_ROOT` 后重跑 |
 | 提示清单 237 与 236 不一致 | 以清单实际条目数为准，本包为 236 |
@@ -110,7 +110,7 @@ dirty eviction 在 NoC 反压下会丢数据。`68107d7` 改成 `pa_line` + `evi
 只是 5-bit age code `{epoch_bit, self_tag}` 的高位（每 32 次分配绕一圈），同一 `{epoch, tag}` 可以合法地欠多笔 drain，
 所以改为按程序顺序 `order` 的队列 `dc_park[$]`。
 
-**上一快照**：`../v5-cosim-20261202/`（237 条时代，cache 未升级）。
+**上一快照**（未包含在本仓库）：`../v5-cosim-20261202/`（237 条时代，cache 未升级）。
 
 ## 7. 2026-12-15 TB 更新：park 记账与 evict 比较时机
 
@@ -199,7 +199,7 @@ host 包响应。旧的 `htif_defer`/hold/replay 机制在 `rtl_core` 中被关�
 
 ## 10. 2026-12-28 BE FU 开源算子替换版
 
-本目录相对 `../core-cosim/` 的唯一差异在 `src/core/be/fu/`（同步到仓库顶层 `src/core_fu_swap/`）：
+本仓库 `verification/src/core/be/fu/` 是开源算子替换版，其他整核 RTL 为同一份基线快照：
 
 - `mul_simple.sv`：改用 CVA6 `multiplier` 本体（`be/fu/third_party/cva6_multiplier.sv` + `cva6_multiplier_pkg.sv`）；保留输出寄存器，固定 3 拍完成延迟（issue T → `request_valid` T+3）、4 拍连发间隔、`winner_grant`/`loser_hold` 与 flush 语义不变；MUL/MULH/MULHU/MULHSU/MULW/C.MUL 全覆盖。
 - `div_simple.sv`：改用 CVA6 `serdiv` 串行迭代器（`third_party/cva6_serdiv.sv`，`WIDTH=64`、`TRANS_ID_BITS=1`、`STABLE_HANDSHAKE=1`）；wrapper 四态 `IDLE/SEND/WAIT_RESULT/RESULT`，`FU_ready=ST_IDLE && !loser_hold`，延迟随迭代次数（约 1–64 拍）变化，结果在 `ST_RESULT` 保持到 `winner_grant`；DIV/DIVU/REM/REMU/DIVW/DIVUW/REMW/REMUW（含除零/溢出）逐条定向通过。
