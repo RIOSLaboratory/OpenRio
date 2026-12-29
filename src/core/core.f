@@ -1,4 +1,4 @@
-// Whole-core RTL for or_core_top. From the package root, use -F src/core_fu_swap/core.f.
+// Whole-core RTL for or_core_top. From the package root, use -F src/core/core.f.
 +incdir+cache/pkg
 cache/pkg/isa_pkg.sv
 cache/pkg/schema_pkg.sv

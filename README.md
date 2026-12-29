@@ -81,7 +81,7 @@ The precompiled reference model in `verification/isa_model/` was built against g
 
 ## 4. How to Start
 
-The flow is Linux-based; on Windows, use WSL. You need Verilator (5.049/5.050 tested; the verification README states ≥ 5.020), a C++17-capable `g++` (≥ 9), `make`, Python 3 and the bundled ISA model. No RISC-V toolchain is required for the bundled prebuilt ELF cases.
+The flow is Linux-based; on Windows, use WSL. You need Verilator (5.049/5.050 tested; other versions are unverified), a C++17-capable `g++` (≥ 9), `make`, Python 3 and the bundled ISA model. No RISC-V toolchain is required for the bundled prebuilt ELF cases.
 
 ```bash
 git clone https://github.com/RIOSLaboratory/OpenRio.git

@@ -10,7 +10,7 @@
 
 | 项 | 值 |
 |---|---|
-| RTL 来源 | 本仓库 `verification/src/core/`（`core.f` 为编译入口）；基线来自 `timing-diagram-rules` 顶层 `src/core/`（tree `6aa9571d…`，最新 `95a4d19`；2026-12-22 同步），仅 BE FU 三个执行单元替换为开源算子本体 |
+| RTL 来源 | 本仓库 `verification/src/core/`（`core.f` 为编译入口）；与仓库顶层 `src/core/` 完全同步（同一 tree，2026-12-29 更新），包含 BE FU 三个执行单元的开源算子替换 |
 | cache | 新版 cache RTL（`src/core/cache/`，小写模块名，顶层 `cache_top.sv`；2026-12-09 b24143a..95a4d19 生成/修正）。建快照时为 `68107d7` 旧 cache 9 文件升级 |
 | 算子替换 | `mul_simple`→CVA6 `multiplier`（`be/fu/third_party/cva6_multiplier.sv`，保留输出寄存器；固定 3 拍完成/4 拍连发间隔/`winner_grant`/`loser_hold` 不变）；`div_simple`→CVA6 `serdiv`（`third_party/cva6_serdiv.sv`，`STABLE_HANDSHAKE=1`，wrapper 四态 `IDLE/SEND/WAIT_RESULT/RESULT`，延迟随迭代次数变化）；`fpu_simple`→OpenHW CVFPU FPnew `fpnew_top`（`third_party/cvfpu/`，RV64D/EnableVectors=0/EnableNanBox=1/DivSqrtSel=THMULTI，wrapper 四态，DIV/SQRT 多周期可变延迟，fflags 按 `{NV,DZ,OF,UF,NX}` 输出） |
 | ISA 用例 | **236 条**（官方已删除 `rv64mi-p-access`） |
@@ -29,7 +29,7 @@
 
 ## 1. 依赖
 
-- Verilator ≥ 5.020（cad1 实测 5.049 / 5.050，cad12 5.050）
+- Verilator 5.049 / 5.050（已实测；其他版本未验证）
 - g++ ≥ 9（`libisa_dpi.so` 用到 C++17）
 - make、Python 3
 - 参考模型：包内预编译 `isa_model/build/lib_ISA_api.so`（glibc 2.39 构建，最高符号 `GLIBC_2.38`，与上一版相同；glibc <2.38 的机器需按 `isa_model/model-patches.diff` 重编）、头文件 `isa_model/src/libs/IsaApi.h`、用例 `isa_model/isa_case/`（236 个 ELF）

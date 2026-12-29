@@ -80,7 +80,7 @@ This directory contains the minimal CVFPU/FPnew sources used by
 ## Integration
 
 The two `core.f` copies (under `src/core/core.f` and
-`verification/core-cosim/src/core/core.f`) add
+`verification/src/core/core.f`) add
 `+incdir+be/fu/third_party/cvfpu/src/common_cells/include` and compile
 `src/common_cells/src/cf_math_pkg.sv` before `lzc.sv`/`rr_arb_tree.sv`
 and the rest of the CVFPU files before `be/fu/fpu_simple.sv`.
