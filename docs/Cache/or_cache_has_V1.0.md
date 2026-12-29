@@ -86,7 +86,7 @@ OR_Cache is the memory unit of OR_BE: an L1 data cache (write-back, write-alloca
 
 ## 4. Top-Level Block Diagram
 
-![OR_Cache architecture diagram](OR_CACHE_ARCHITECTURE_VIEW.svg)
+![OR_Cache architecture diagram](../../Appendix/OR_CACHE_ARCHITECTURE_VIEW.svg)
 
 ## 5. Pipeline Stages
 

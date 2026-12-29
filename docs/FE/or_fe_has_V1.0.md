@@ -83,7 +83,7 @@ The whole pipeline has a single IB, located in the backend. The frontend has no 
 
 ## 4. Top-Level Block Diagram
 
-![OR_FE top-level block diagram](OR_FE_ARCHITECTURE_VIEW_simplified_all_en.drawio.png)
+![OR_FE top-level block diagram](../../Appendix/OR_FE_ARCHITECTURE_VIEW.svg)
 
 ## 5. Pipeline Stages
 
