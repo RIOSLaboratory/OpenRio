@@ -110,7 +110,7 @@ verification/stress_corpus/          # 入库内容（本目录）
 │   ├── make_corpus.py               # 生成器：YAML → llvm-snippy → 链接成 bare-metal ELF
 │   ├── spike_check.py               # spike 预筛：rc=0 可判定 / rc=124 超时
 │   ├── branch_seeds_20261218.txt    # branch 组当前 500 个种子（spike 预筛后的最终集合）
-│   ├── run_corpus.sh                # 并发跑批（默认调 ../core-cosim/scripts/run_one.sh，COSIM_ROOT 可覆盖）
+│   ├── run_corpus.sh                # 并发跑批（调用 $COSIM_ROOT/scripts/run_one.sh；需把 COSIM_ROOT 指向 verification/）
 │   ├── run_one_case.sh              # 单条跑 + 抽取 rc / is_good / commits / 耗时
 │   ├── triage.sh                    # 失败归类
 │   ├── boot.S                       # bare-metal 启动 + tohost 退出协议
@@ -214,9 +214,10 @@ find $HOME/stress-corpus/corpus -name '*.elf' | sort > smoke.list
 bash scripts/run_corpus.sh smoke.list <verilator-tag> 8
 ```
 
-`<verilator-tag>` 是当前验证环境里已构建好的 tag（默认探测仓库内 `verification/core-cosim`，
-找不到时回退 `$HOME/v5`；可用 `COSIM_ROOT` 覆盖，如 `core1222`、`tlbp4`）；
-没有就先 `cd ../core-cosim && bash scripts/build.sh <tag>`。
+`<verilator-tag>` 是当前验证环境里已构建好的 tag（先在 `<repo>/verification` 下
+`bash scripts/build.sh <tag>`）。`run_one_case.sh` 通过 `$COSIM_ROOT/scripts/run_one.sh` 调用验证环境，
+请先把 `COSIM_ROOT` 指向仓库中的 `verification/`（例如 `export COSIM_ROOT=<repo>/verification`）；
+未设置时会回退到旧布局 `$HOME/v5`。
 
 ### 5.5 跑全量
 
