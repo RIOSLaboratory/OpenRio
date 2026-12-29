@@ -3,8 +3,9 @@
 ## 1. Revision
 
 | Revision | Change Note | Author | Date |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | V1.0 | Initial version | OR_BE team | 2026/09/29 |
+| V1.1 | Rewritten to match the latest architecture | OR_BE team | 2026/12/29 |
 
 ## 2. Contents
 
@@ -19,260 +20,289 @@
   - [5. Pipeline Stages](#5-pipeline-stages)
   - [6. Sub-Modules](#6-sub-modules)
     - [6.1 backend_top](#61-backend_top)
-    - [6.2 IB and Decode](#62-ib-and-decode)
-    - [6.3 Rename and Dispatch](#63-rename-and-dispatch)
+    - [6.2 Frontend Boundary and Decode](#62-frontend-boundary-and-decode)
+    - [6.3 Dependency Check and Dispatch](#63-dependency-check-and-dispatch)
     - [6.4 Issue Queues](#64-issue-queues)
     - [6.5 Execution Units](#65-execution-units)
     - [6.6 Writeback Arbitration](#66-writeback-arbitration)
-    - [6.7 Completion and Commit](#67-completion-and-commit)
+    - [6.7 Completion, Commit and Recovery](#67-completion-commit-and-recovery)
     - [6.8 System Instructions and Serialization](#68-system-instructions-and-serialization)
 
 ## 3. Overview
 
-OR_BE is the out-of-order execution backend of the processor core. The upstream frontend delivers up to two fetched instructions per cycle (with PC, raw encoding, RVC-expanded encoding, RVC-illegal flag, register indices and source/destination attributes, prediction information, and fetch exception). RVC expansion and operand extraction are done in the frontend; the backend performs full decode, tracks dependencies by tag, and dispatches instructions to the single-entry issue queues of four execution groups. Each group executes and writes back out of order, and results wake up waiting consumers over four bypass lanes. Memory accesses are handed by G3 through `g3_lsu_iface` to the external LSU.
+`OR_BE` is the backend of the OR core. It receives up to two instruction lanes per cycle from the frontend, resolves register dependencies, dispatches and issues instructions out of order to four execution groups, collects and orders their results, commits in order to architectural state, and performs precise recovery. It owns the integer and floating-point register files, the architectural CSRs, the debug trigger, and the core's data-side memory interface.
 
-Architectural state advances only at the commit point: register values, CSRs and privilege level are all updated at in-order commit. Branch mispredictions, exceptions, interrupts, xRET and FENCE.I are all resolved at the commit boundary; a single `global_flush_late` clears all speculative state and redirects the frontend.
+The backend is organised as five stages, P0 to P4. P0 is the frontend boundary: the backend has no instruction buffer (the only instruction buffer of the core is the IB inside the frontend, which presents its head lanes), and returns a prefix ready signal. P1 decodes, checks dependencies and dispatches. P2 issues from the four issue queues and executes. P3 arbitrates writeback within each group and publishes results on four lanes (lane 0 to lane 3, one per group). P4 holds the 16-entry retirement window and decides commit or recovery; the same stage contains the CSR, privilege and trigger state. The baseline contains 32 functional modules plus the `backend_top` wiring wrapper. The baseline execution units are `alu_simple` (two instances), `mul_simple`, `div_simple` and `fpu_simple`; the group 3 "LSU" is the `g3_lsu_iface` table that drives the external cache/LSU interface.
 
 ### 3.1 Key Features
 
-- Decode inside the backend: the 8-entry `IB` buffers frontend instructions, and `decode` performs full decode in P1 (RVC expansion is in the frontend)
-- Up to 2 in-order dispatches per cycle: slot1 can be dispatched only if slot0 is accepted
-- Four execution groups, one writeback lane per group: G0 ALU0/BRU, CSR, DIV; G1 ALU1, MUL; G2 FPU; G3 LSU
-- One single-entry issue queue per group, with tag-based wakeup over four bypass lanes
-- 16-entry in-flight window; the tag is the window index. Control state, result data and instruction PC are held by `scoreboard`, `Buffer` and `PC_File` respectively
-- Renaming records producers only: one `{busy, tag}` map table each for INT and FP, no physical register file; architectural values live only in `INT_ARF` / `FP_ARF`
-- P1 cannot read `Buffer` by tag and only sees the head0 / head1 data committing in the current cycle: a source whose producer has finished execution but not yet committed, and which is neither committing nor on a bypass lane in the current cycle, cannot dispatch until the producer commits (missed-wakeup stall)
-- Up to 2 in-order commits per cycle; all recovery events are resolved at the commit boundary
-- Serializing instructions (CSR, xRET, SFENCE.VMA, FENCE / FENCE.I, atomics) dispatch only in slot0 and only when the window is empty, and block all subsequent dispatch while in flight
-- Store memory writes are non-speculative: a store may be sent to the LSU early, but is authorized only after all older instructions that may flush are safely resolved. Authorization obtained at allocation or while resident in `ISQ_Group3` is carried with the issue; authorization obtained after the store has been sent to the LSU is delivered by store wakeup
-- ISA is RV64IMAFDC + Zcb with M/S/U privilege levels; `satp.MODE` is writable as Bare/Sv39/Sv48 (WARL). The backend only holds this state; address translation is done by the external memory side
-- Branch outcomes update the frontend predictor directly after BRU execution, without waiting for commit
+- **Two-lane in-order frontend interface, no backend instruction buffer.** The frontend guarantees in-order lanes (`fe_valid[1:0]` as a prefix mask); the backend accepts the lanes it can admit and returns a prefix `fe_ready`. A fetch-exception sideband accompanies the lanes and is owned by at most one presented lane.
+- **Out-of-order execution inside a 16-entry, 2-wide commit window.** Tags are 4-bit ROB indices and double as rename tags, so there is no free list. Up to two instructions are dispatched per cycle and up to two older instructions commit per cycle.
+- **Four execution groups, four result lanes.** G0 = {ALU0/BRU, CSR, DIV}, G1 = {ALU1, MUL}, G2 = {FPU}, G3 = {LSU}. Each group has a single-entry issue queue (ISQ) and drives one result lane: lane 0 (G0 arbiter), lane 1 (G1 arbiter), lane 2 (FPU), lane 3 (LSU). `alu_simple` instantiates the G0 ALU0/BRU and the G1 ALU1; the FU keeps its own P2-to-P3 hold registers rather than a shared pipeline register.
+- **Register renaming by tag mapping.** `INT_tag_mapping` and `FP_tag_mapping` hold 32 entries of {busy, tag}; the integer and floating-point ARFs hold the committed register values and are written only at commit.
+- **Operand selection chain.** Source operands are selected in fixed priority: same-bundle slot0-to-slot1 overlay, ARF, commit write of the same cycle, four bypass lanes, then wait for the producer. A single-entry ISQ holds an instruction until its operands are ready and its FU accepts it.
+- **Branch resolution in G0, branch training only at commit.** The BRU resolves branches, computes mispredicts and redirects, and reports through the lane 0 branch sideband. The predictor is trained only by the commit-time `be_commit_br_*` bundle; flushed branches never train the predictor.
+- **Commit and recovery decided by a dedicated unit (IRU).** The `IRU` combines the two head views of the `CompletionScoreboard`, the interrupt-pending and WFI-wake signals, and the store-authorization status into `commit_valid[1:0]`, `flush_valid`/`flush_tag`, `recovery_kind` and `wfi_wait`.
+- **Seven recovery kinds.** MISPREDICT, EXCEPTION, MRET, INTERRUPT, FENCE_I, SRET and SFENCE_VMA are encoded 0 to 6 in 3 bits. A WFI wake-up reuses the SFENCE_VMA kind; there is no separate resume kind. `flush_model` turns the decision into `global_flush_late`, the redirect, trap-state write, frontend ICache invalidate and the `sfence_vma` sideband.
+- **Commit-time exceptions and traps.** Exceptions are recognised at execution and recorded per tag, but the trap is taken only when the instruction reaches the ROB head. The exception pc is read from `PC_File` by `flush_tag`; older instructions may commit in the same cycle. A trap writes the trap state (cause, tval, epc, kind) into `system_instruction_handler` and redirects to the trap vector.
+- **Precise interrupts.** `mip_meip`, `mip_mtip`, `mip_msip` and `mip_seip` are level inputs. An interrupt is taken only at an instruction boundary and never between an authorized plain store and its reported completion; the IRU commits an irrevocable head (store, atomic, or a load waiting for its bus authorization) and takes the interrupt at the next instruction.
+- **Store authorization rule at the LSU interface.** Plain stores are issued to the cache only after they are authorized: an earlier authorization is latched until issue, and an unauthorized store holds its ISQ head. Loads that need bus access are authorized one at a time at the ROB head. Store and load authorizations share the `be_lsu_wakeup_valid/tag` port and are mutually exclusive per cycle.
+- **Independent completion channels.** For each in-flight LSU tag the cache interface returns data writeback, completion permission (`rob_done`), or an exception as independent, possibly simultaneous channels. The `g3_lsu_iface` merges them, reports one lane 3 completion at a time (lowest tag first), and emits a bypass either from the cache bypass channel (priority) or at completion time.
+- **System instructions and CSR staging.** CSR instructions are executed by `csr_unit` and the architectural write is applied by `system_instruction_handler` only when the instruction commits (CSR-Stage). The SIH holds the machine/supervisor CSRs, privilege state, interrupt arbitration, WFI wake-up, PMP configuration and trap entry and return.
+- **One debug trigger.** `or_trigger` implements a single native-address `mcontrol` trigger (`tselect` hardwired to 0). An execute match on the G0 instruction overrides a fetch exception as a breakpoint (cause 3, tval = pc); a data match enables the access through `enabled_access[2:0]` to `g3_lsu_iface`.
+- **Serializing instructions tracked in flight.** CSR, MRET, SRET, FENCE, FENCE.I, SFENCE.VMA, all 22 atomics and WFI are serial; `SerialInstructionTracker` blocks all younger dispatch until the serial instruction commits.
+- **FENCE.I, SFENCE.VMA, `satp` and PMP writes flush after commit.** These instructions commit, flush the backend and refetch at pc+4; the same path asserts `sfence_vma` towards the frontend and MMU and invalidates the frontend ICache where required.
+- **Baseline execution units with defined latencies.** ALU, CSR and FPU publish their result one cycle after issue; MUL publishes after three cycles and DIV after four; a multi-cycle FU cannot accept a new instruction in the grant cycle, so its minimum issue spacing is latency plus one.
 
 ### 3.2 Key Parameters
 
 | Parameter | Value | Description |
-|---|---:|---|
-| `XLEN` | 64 | Integer datapath width |
-| `FLEN` | 64 | Floating-point datapath width |
-| `ISSUE_WIDTH` | 2 | Dispatch width per cycle, also the commit width |
-| `NUM_LANES` | 4 | Number of execution groups, also the number of writeback / bypass lanes |
-| `ROB_DEPTH` | 16 | In-flight window entries (`scoreboard` / `Buffer` / `PC_File`) |
-| `TAG_W` | 4 | In-flight instruction tag width |
-| `IB_DEPTH` | 8 | `IB` entries |
-| `NUM_GPR` / `NUM_FPR` | 32 / 32 | INT / FP architectural registers |
-| `INT_SRC_PER_SLOT` | 2 | Integer sources per slot; `INT_ARF` and `INT_tag_mapping` have 4 read ports in total |
-| `FP_READ_PORTS` | 3 | Read ports of `FP_ARF` and `FP_tag_mapping` (shared by both slots) |
-| `G0_NUM_FU` / `G1_NUM_FU` / `G2_NUM_FU` | 3 / 2 / 1 | FUs in G0 / G1 / G2 |
+| --- | --- | --- |
+| `ISSUE_WIDTH` | 2 | Lanes presented by the frontend; maximum commit width per cycle |
+| `NUM_LANES` | 4 | Result/writeback lanes, one per execution group (lane 0 = G0 ... lane 3 = G3) |
+| `ROB_DEPTH` | 16 | Retirement window entries in `CompletionScoreboard`; `ROB_PTR_W` = 5 with a wrap bit |
+| `TAG_W` | 4 | Tag width; a tag is a ROB index and the rename tag of the instruction |
+| `G0_NUM_FU` / `G1_NUM_FU` | 3 / 2 | FUs in G0 (ALU0/BRU, CSR, DIV) and G1 (ALU1, MUL); G2 (FPU) and G3 (LSU) have one FU each |
+| `INT_SRC_PER_SLOT` / `FP_READ_PORTS` | 2 / 3 | Integer sources per lane; floating-point source ports (rs1 to rs3, FMA included) |
+| ISQ depth | 1 per group | Single-entry issue queue per group; `ISQ_PAYLOAD_W` = 556; stored slices: G0 about 482, G1 233, G2 252, G3 236 bits |
+| `RS_DATA_SEL_W` | 7 | Source-data select: four bypass lanes, two commit lanes, one ARF read |
+| `XLEN` / `NUM_GPR` / `NUM_FPR` | 64 / 32 / 32 | Integer datapath and register file sizes; `REG_ADDR_W` = 5 |
+| `EXCP_CAUSE_W` / `FETCH_EXCP_CAUSE_W` / `LSU_CAUSE_W` | 63 / 5 / 5 | Internal exception cause widths; fetch and LSU causes are zero-extended |
+| `FFLAGS_W` / `FRM_W` / `CSR_ADDR_W` / `PRIV_W` | 5 / 3 / 12 / 2 | FP flags, rounding mode, CSR address and privilege (U = 00, S = 01, M = 11) |
+| `RECOVERY_KIND_W` | 3 | Recovery-kind encoding, seven used values 0 to 6 (see 6.7) |
+| `NUM_TRIGGERS` | 1 | One debug trigger; `tselect` hardwired to 0, `tinfo` = 0x4 |
+| `NPMP` / `PMP_ADDR_W` | 16 / 38 | PMP entries and address width; the upper bits of a PMP address are hard 0 |
+| `CSR_ADDR_SATP` | 0x180 | Writing `satp` follows the SFENCE.VMA path (flush and refetch after commit) |
+| `COMMIT_COUNT_W` / `HART_ID_W` | 2 / 8 | `minstret` increment width and `mhartid` width |
 
 ### 3.3 Abbreviations
 
 | Term | Meaning |
-|---|---|
-| ARF | Architectural Register File |
-| BRU | Branch Resolution Unit |
-| CSR | Control and Status Register |
+| --- | --- |
+| BE / FE | Backend / Frontend |
+| IB | Instruction Buffer (frontend; not part of the backend) |
+| ROB | Reorder Buffer; here the 16-entry retirement window in `CompletionScoreboard` |
+| ISQ | Issue Queue (one single-entry queue per execution group) |
 | FU | Functional Unit |
-| IB | Instruction Buffer |
-| ISQ | Issue Queue |
-| LSU | Load/Store Unit |
-| RVC | RISC-V Compressed instruction |
-| WB | Writeback |
+| G0–G3 | Execution groups 0 to 3 |
+| ARF | Architectural Register File (integer or floating-point) |
+| Lane | One result/writeback channel; lane 0 to lane 3 map to G0 to G3 |
+| Tag | 4-bit instruction identity, equal to its ROB index |
+| `epoch_bit` | Wrap bit attached to a tag across ROB pointer wrap-around |
+| IRU | In-order Retirement Unit, the commit/recovery decision module |
+| SIH | `system_instruction_handler`, the CSR and privilege state module |
+| CSR-Stage | Staging of a completed CSR write in SIH until its instruction commits |
+| LSU | Load/Store Unit; in BE the `g3_lsu_iface` table facing the cache |
+| `rob_done` | Cache completion permission for an LSU tag |
+| `st_br_resolve` | Per-request bit: an ordinary store is authorized to write |
+| `req_property` | One-hot request class of an LSU request: load, store, AMO, LR, SC, fence, fence.i, sfence |
+| WFI | Wait For Interrupt |
+| PMP | Physical Memory Protection |
+| FFLAGS / FRM | Floating-point accrued exception flags / dynamic rounding mode |
+| AMO, LR/SC | Atomic memory operations and load-reserved / store-conditional |
 
 ## 4. Top-Level Block Diagram
+
 ![OR_BE top-level block diagram](OR_BE_ARCHITECTURE_VIEW.svg)
+
+The diagram is read left to right by pipeline stage. P0 is the frontend boundary (no instruction buffer inside the backend). P1 contains decode, dependency check, dispatch, the tag mappings and the ARFs. P2/P3 contain the four groups with their single-entry ISQs, the FUs and the two group arbiters; lane 0 to lane 3 go to the completion stage. P4 contains `CompletionScoreboard`, `Buffer`, `PC_File`, `IRU`, `flush_model`, the serialization tracker, the CSR state (`system_instruction_handler`, `or_trigger`) and the LSU interface (`g3_lsu_iface`). `global_flush_late` is driven only by `flush_model` and is broadcast directly to all flush consumers; `redirect_valid`/`redirect_pc` return to the frontend. Thick lines with a number denote merged signal groups (the number is the count of merged lanes or groups); thick bars are aggregation points and are not modules.
 
 ## 5. Pipeline Stages
 
 | Stage | Name | Main Function | Owning Modules |
-|---|---|---|---|
-| P0 | Frontend boundary | Accept frontend instructions into IB and return ready to the frontend | `IB` (→ [6.2](#62-ib-and-decode)) |
-| P1 | Decode / rename / dispatch | Decode the two head instructions, resolve source operands, allocate tags and rename, decide admission and target group, write into ISQ | `decode`, `dependency_check`, `dispatch_logic`, `INT_tag_mapping` / `FP_tag_mapping`, `INT_ARF` / `FP_ARF`, `isq_payload_assembly` (→ [6.2](#62-ib-and-decode), [6.3](#63-rename-and-dispatch)) |
-| P2 | Issue / execute | Each group's ISQ waits for operands to be ready and issues to an FU in the group; G3 issues to the external LSU | `ISQ_Group0`–`ISQ_Group3`, FUs, `g3_lsu_iface` (→ [6.4](#64-issue-queues), [6.5](#65-execution-units)) |
-| P3 | Writeback / bypass | Arbitrate completion requests within a group; each group's lane writes `scoreboard` / `Buffer` and broadcasts bypass at the same time | `p3_arbiter_G0` / `p3_arbiter_G1`; G2 and G3 drive their lanes directly (→ [6.6](#66-writeback-arbitration)) |
-| P4 | Commit / recovery | Commit in order to update architectural state, or select a recovery event at the commit boundary and broadcast flush | `scoreboard`, `Buffer`, `PC_File`, `flush_model`, `SerialInstructionTracker`, `system_instruction_handler` (→ [6.7](#67-completion-and-commit), [6.8](#68-system-instructions-and-serialization)) |
+| --- | --- | --- | --- |
+| P0 | Frontend boundary | Receive the two presented lanes and the exception sideband from the frontend IB, return the prefix ready, and consume the redirect/flush announcements | `backend_top`, `dispatch_logic`, `dependency_check` (→ [6.1](#61-backend_top), [6.2](#62-frontend-boundary-and-decode)) |
+| P1 | Decode, dependency check and dispatch | Decode the head lanes into `exe_subop`, immediates and classification; compare source tags against the tables, the commit lanes and the bypass lanes; decide admission and target group; allocate the tag, write the ISQs and PC file, and update the tag mappings | `decode`, `dependency_check`, `dispatch_logic`, `isq_payload_assembly`, `INT_tag_mapping` / `FP_tag_mapping`, `INT_ARF` / `FP_ARF`, `p1_ISQ_input_mux`, `FP_read_address_mux`, `PC_File`, `SerialInstructionTracker` (→ [6.2](#62-frontend-boundary-and-decode), [6.3](#63-dependency-check-and-dispatch)) |
+| P2 | Issue, operand selection and execute | The four ISQs wait for operand readiness and issue to their FU; FUs select sources, execute, and hold their result until the group arbiter grants the lane; the G3 FU drives the external cache/LSU request | `ISQ_Group0`–`ISQ_Group3`, `FU_input_mux`, `alu_simple`, `csr_unit`, `mul_simple`, `div_simple`, `fpu_simple`, `g3_lsu_iface` (→ [6.4](#64-issue-queues), [6.5](#65-execution-units)) |
+| P3 | Writeback arbitration and publish | Arbitrate the completion requests inside G0 and G1, select the winning FU, publish the four result lanes and the four bypass lanes, and deliver the lane 0 CSR and branch sidebands | `p3_arbiter_G0`, `p3_arbiter_G1`; G2 and G3 drive lanes 2 and 3 directly (→ [6.6](#66-writeback-arbitration)) |
+| P4 | Completion, commit and recovery | Record completion per tag, hold results and pcs, decide commit or recovery at the window head, apply architectural state and CSR writes in order, train the predictor at commit, and broadcast flush/redirect | `CompletionScoreboard`, `Buffer`, `PC_File`, `IRU`, `flush_model`, `SerialInstructionTracker`, `system_instruction_handler`, `or_trigger` (→ [6.7](#67-completion-commit-and-recovery), [6.8](#68-system-instructions-and-serialization)) |
 
-P1 holds no instruction state: accepted instructions enter the ISQ and the in-flight window, and unaccepted ones stay in IB. Speculation extends up to P4; no stage before P4 changes architectural state.
+**Handoff and backpressure.** Each stage boundary is a valid/ready or valid/stored contract. The frontend presents lanes with a prefix `fe_valid`; `fe_ready[0]` is granted when lane 0 passes its guards and `fe_ready[1]` additionally requires lane 0 to be accepted and lane 1 to pass its guards. A lane is admitted only when its sub-operation is supported, ROB space exists for it (`can_alloc_1` / `can_alloc_2`), its target ISQ is free (`isq_free_for_dispatch` is true when the single entry is empty or issues in the same cycle), no serial instruction is in flight, the missed-wakeup guard is clear, and no flush is being applied in that cycle; lane 1 further requires a distinct target group, not both lanes floating-point, and lane 1 not serial. An accepted lane writes its group's ISQ, receives `self_tag` from the window tail, and is allocated in the `CompletionScoreboard`. Inside a group, `issue_valid = entry_valid && operand_ready && !global_flush_late` and `issue_fire = issue_valid && FU_ready`; `FU_ready` is low while the FU holds a result that has not yet won its lane (and, for `g3_lsu_iface`, while an unauthorized store is held or the cache does not accept the request). The ISQ entry is freed at the clock edge of `issue_fire`; its payload stays until overwritten. FUs publish one result per cycle on their group lane; a loser of arbitration freezes its request and retries, and the in-order retire of older instructions naturally bounds the wait.
+
+**Flush and recovery.** `flush_model` produces the single combinational `global_flush_late`, which is broadcast in parallel to 18 receivers: the frontend IB, `CompletionScoreboard`, both tag mappings, the four ISQs, `SerialInstructionTracker`, `dispatch_logic`, `csr_unit`, `mul_simple`, `div_simple`, `fpu_simple`, `g3_lsu_iface`, `system_instruction_handler`, and both `alu_simple` instances. Flush clears validity and liveness state only (for example ISQ valid bits and in-flight flags); the ARFs, `Buffer` and `PC_File` have no flush port, their correctness relying on the window pointers. A commit and a flush may occur in the same cycle: the older instruction commits while the recovery is generated for the younger, and the recovery pc is located by `flush_tag` (a tag, not a pc). During a flush cycle the FUs accept no grant (`winner_ack = winner_grant && !global_flush_late`), the LSU interface drops its valid outputs, and nothing is dispatched. `global_flush_late` and `redirect_valid` are two views of the same combinational recovery event.
+
+**Serializing instructions.** The serial classes are CSR instructions (register and immediate forms), MRET, SRET, FENCE, FENCE.I, SFENCE.VMA, all 22 atomic instructions, and WFI; ECALL and EBREAK are not serial. `decode` marks the class, and `dispatch_logic` raises `serial_set` when a serial instruction is accepted in lane 0 (a serial instruction can only be accepted in lane 0, and only when the retirement window is empty, `buffer_empty`). `SerialInstructionTracker` records the in-flight tag and blocks all younger dispatch until that instruction commits or is flushed. Because a serial instruction is accepted only into an empty window, all older stores have drained before instructions such as atomics and fences execute. WFI additionally waits at the window head for `wfi_wake` from the SIH and then commits and refetches at pc+4. CSR operations may be executed speculatively, but their architectural write is staged and applied only at commit; a flush discards the staged write.
+
+**Store authorization and interrupt boundary.** The `CompletionScoreboard` grants write permission to a plain store (`store_wakeup_valid/tag`); the `g3_lsu_iface` forwards it to the cache as `be_lsu_wakeup_valid` when the store is already in flight, or latches it in `auth_held_q` so the store is issued already authorized. An unauthorized plain store is held at its ISQ head (`issue_hold_store`), so the cache never holds an accepted-but-unauthorized store entry. Loads that need bus access are authorized one at a time: a load sets `load_needs_auth`, and when its tag reaches the ROB head it gets a `head_load_authorize` pulse that is sent to the cache as `be_lsu_wakeup_valid` and to the IRU as `nc_ld_pend`. The IRU tracks a non-cacheable load in flight with one bit and never takes an interrupt between an authorized operation and its reported completion; the interrupt is taken at the next instruction boundary once the authorized instruction has completed.
 
 ## 6. Sub-Modules
 
-Each sub-module lists only its responsibility, the state it holds and its main upstream/downstream; behavior, interfaces and timing are defined by the linked module documents. The event / static-information classification of each module's ports is in [interface_definitions.md](../modules/interface_definitions.md). Pure selection muxes ([FP_read_address_mux](../modules/p1/FP_read_address_mux.md), [p1_ISQ_input_mux](../modules/p1/p1_ISQ_input_mux.md), [FU_input_mux](../modules/p2p3/FU_input_mux.md)) are not listed as sub-modules; `FU_input_mux` is instantiated inside each ISQ, one per source.
+Each sub-module lists its responsibility, the state it holds and its main upstream/downstream. Pure selection muxes (`p1_ISQ_input_mux`, `FP_read_address_mux`, `FU_input_mux`) are not listed as sub-modules; `FU_input_mux` is instantiated inside each ISQ, one per operand source.
 
 ### 6.1 backend_top
 
-**`backend_top`** ([backend_top.md](../modules/top/backend_top.md))
+**`backend_top`**
 
-- Responsibility: backend top level; instantiates all sub-modules (33 instances in total) and wires them by P0–P4 and cross-stage Integration. Apart from field extraction and per-group aggregation of lanes / requests / ready, it only produces the gated operand information `opnd_g`: when `decode` flags an instruction illegal (including fetch exceptions), the source/destination use bits and FP attributes of the IB head `opnd` are cleared; register indices and `is_fp_opcode` are not gated.
-- State: none.
-- External boundary:
-  - Frontend: instruction input `fe_valid` / `fe_instr_pld` and `fe_ready`; redirect (`redirect_valid` / `redirect_pc` / `redirect_kind`, plus `frontend_icache_invalidate` for FENCE.I); predictor update `predictor_update_*`.
-  - LSU: issue (`be_lsu_issue_valid` / `be_lsu_issue_pld` and `lsu_be_issue_ready`); tagless `be_lsu_store_wakeup_valid`; final writeback (`lsu_be_done_*`, `lsu_be_exception_*`) and load-side `lsu_be_bypass_*`; result-channel acknowledgement `be_lsu_entry_ready`; `global_flush_late`.
-  - Interrupt levels `mip_meip` / `mip_mtip` / `mip_msip`.
+- **Responsibility:** top-level wrapper of the backend and the integration of all sub-modules. It is a pure wiring module with seven glue functions: extraction of the head lane fields and illegal gating; aggregation of the four result lanes; aggregation of the per-group requester index; aggregation of ISQ-free and FU-ready; the common instruction package and exception sideband; encoding of the commit-time branch bundle; and the head-to-decode wiring. It also instantiates the trigger inside the SIH group (`u_trigger`).
+- **State:** none (combinational wiring and instance hierarchy).
+- **Upstream/downstream:** the frontend boundary (`fe_valid`, `fe_instr_pld`, `fe_instr_excp`, `fe_ready`, `redirect_*`, `frontend_icache_invalidate`, `sfence_vma`, `wfi_wait`, commit branch bundle, CSR/privilege/PMP outputs), the cache/LSU boundary (issue, wakeup, writeback-ready, writeback, rob_done, exception, bypass, global flush, static CSR/PMP ports), the interrupt level inputs and `hart_id`. The observation surfaces (allocation, execution, commit and trace views) are internal and not ports of the module.
 
-### 6.2 IB and Decode
+### 6.2 Frontend Boundary and Decode
 
-**`IB`** ([IB.md](../modules/p1/IB.md))
+**`decode`**
 
-- Responsibility: 8-entry in-order instruction FIFO. The frontend writes up to 2 per cycle (slot1 enqueues only if slot0 enqueues in the same cycle). `fe_ready` is given from the free space counting same-cycle dequeues, and is 0 in a flush cycle. The two head entries are exposed combinationally to P1 and dequeued by `ib_dequeue`; `global_flush_late` empties it.
-- State: read/write pointers and a per-entry instruction payload (294 bit, containing PC, raw encoding, frontend-expanded encoding, RVC-illegal flag, register indices and source/destination attributes `opnd`, prediction information and fetch exception).
-- Upstream/downstream: frontend → `IB` → `decode`, `dependency_check` (head valid bits, register indices, `is_fp_opcode`), read addresses of ARF and tag_mapping (FP via `FP_read_address_mux`), `isq_payload_assembly`, `PC_File` (PC write), `scoreboard` (destination register).
+- **Responsibility:** translates the two lanes presented by the frontend (the head of the frontend IB) into the backend format: mechanical `exe_subop` re-encoding for the non-compressed and compressed forms, expansion of the five immediate formats and the CSR uimm, and the `is_store`, `is_serial` and `is_fp_instruction` classes. It makes the single illegal decision of the backend (`decode.illegal`, including the FE `rvc_ill` input). It does not expand RVC instructions (the FE delivers `inst_expanded`), does not produce register indices, and does not take part in admission. A floating-point instruction with an illegal dynamic rounding mode is redirected by dispatch (see 6.3).
+- **State:** none; purely combinational, the two lanes are independent.
+- **Upstream/downstream:** upstream the FE lane payload through `backend_top`; downstream `dispatch_logic` (class and `exe_subop`), `isq_payload_assembly` (immediates and fields) and the operand index path in `dependency_check`.
 
-**`decode`** ([decode.md](../modules/p1/decode.md))
+### 6.3 Dependency Check and Dispatch
 
-- Responsibility: purely combinational full decode. From the encoding already expanded by the frontend (compressed instructions additionally use the raw encoding to determine the sub-operation), it produces `exe_subop`, immediate, `mem_funct3`, serializing / store / FP attributes, CSR address and write intent, and static rounding mode. Unsupported encodings, disabled extensions, reserved rm, RVC-illegal reported by the frontend and fetch exceptions are all uniformly marked illegal; in that case all other decode fields are 0, and the instruction is rerouted to G0 to retire as an exception. The output `decoded_info_t` is 112 bit and contains no register indices or source/destination attributes; these come from the IB head `opnd`. When illegal, `backend_top` clears only the source/destination use bits and FP attributes; register indices are not gated.
-- State: none.
-- Upstream/downstream: `IB` → `decode` → `dependency_check` (serializing attribute), `dispatch_logic`, `isq_payload_assembly`, `scoreboard` (store attribute), and the `opnd_g` gating in `backend_top`.
+**`dependency_check`**
 
-### 6.3 Rename and Dispatch
+- **Responsibility:** resolves the two source operands of each lane: integer sources are compared against the integer tag mapping, commit lanes and four bypass lanes, floating-point sources against the FP mapping, commit lanes and bypass lanes. The readiness chain is a fixed-priority first-hit search: same-bundle slot 0 writing slot 1's source (wait for slot 0), ARF (when the producer tag is not busy), commit of the same cycle (lowest commit lane), bypass (lowest lane), otherwise wait for the producer tag. It assigns `self_tag` (window tail plus lane index) and flags a missed wakeup when the producer has completed but has not yet committed and its bypass has already passed, which keeps the consumer for a later cycle. It only compares tags; it never decides admission.
+- **State:** none; combinational.
+- **Upstream/downstream:** upstream tag mappings, ARFs, commit lanes, bypass buses, completion bits and window tail; downstream `dispatch_logic` (guards) and `isq_payload_assembly` (selection controls and wait tags).
 
-**`dependency_check`** ([dependency_check.md](../modules/p1/dependency_check.md))
+**`dispatch_logic`**
 
-- Responsibility: purely combinational dependency resolution. Allocates consecutive `self_tag`s for the two slots starting at the `scoreboard` tail and gives `rd_write_enable` (integer x0 is not written). Using tag_mapping, it decides for each source whether it is ready (data from ARF, same-cycle commit or same-cycle bypass) or must wait for a producer tag, and handles same-cycle slot0→slot1 RAW. If the producer has finished execution but not yet committed, it reports a missed wakeup. rs3 is always treated as an FP source.
-- State: none.
-- Upstream/downstream: `IB` (head valid bits, register indices, `is_fp_opcode`), `opnd_g` (source/destination attributes), `decode` (serializing attribute), tag_mapping, `scoreboard` (tail, valid / exec_done bitmaps), bypass, commit → `dependency_check` → `dispatch_logic` (forwarded slot valid bits, serializing bits and `is_fp_opcode`, plus `slot_missed_wakeup`, `self_tag[0]`), `isq_payload_assembly` (`rsX_ready`, `rsX_wait_tag`, `rs_data_sel_t`), and the allocation fields of tag_mapping, `scoreboard` and `PC_File` (`self_tag`, `rd_write_enable`).
+- **Responsibility:** the single admission point of the backend. For each lane it classifies the route: illegal-effective (decode illegal, or FP illegal such as bad rounding, or SFENCE.VMA executed in U mode or in S mode with `mstatus.TVM`) routes to the G0 BRU requester as an ILLEGAL bucket; otherwise the fixed group is G1 for MUL, G2 for FPU, G3 for load/store, AMO and fence, and G0 for ALU0/BRU, CSR, DIV and system instructions. It selects the in-group FU index, chooses the dynamic group for the dual-capable ALU operation, and produces the lane accept mask, `fe_ready`, the ISQ write enables and the payload select. It also raises `serial_set` for a serial instruction in lane 0, marks FENCE.I, SFENCE.VMA and `satp`/PMP-CSR writes as post-commit flush-and-refetch instructions, flags WFI as irrevocable at the window head, and computes the SFENCE.VMA privilege check.
+- **State:** none; combinational.
+- **Upstream/downstream:** upstream `decode`, `dependency_check`, `CompletionScoreboard` (capacity, window empty, missed-wakeup bits), tag tables, `SerialInstructionTracker`, SIH privilege state and the trigger; downstream all accept consumers (ISQ write, window allocation, tag mappings, `PC_File`, tracker), the payload select and `fe_ready`.
 
-**`dispatch_logic`** ([dispatch_logic.md](../modules/p1/dispatch_logic.md))
+**`INT_tag_mapping` / `FP_tag_mapping`**
 
-- Responsibility: purely combinational dispatch admission and group selection.
-  - Group selection by sub-operation class: ALU class prefers G0, and goes to G1 when G0 is not free (or already taken by slot0 in the same cycle) (AUIPC goes to G0 only); MUL goes to G1; FPU to G2; memory, atomics and FENCE / FENCE.I to G3; BRU, CSR, DIV, system-class and illegal instructions to G0. It also gives the FU index within the group.
-  - Dynamic FP legality check: FP instructions (including FP load/store) are illegal when `FS` is Off; for operations using rm, a reserved rm value, or rm = DYN with frm reserved or DYN, is also illegal. Illegal instructions are rerouted to G0 and retire with an illegal-instruction exception.
-  - Admission conditions: slot valid, sub-operation routable (not unsupported), window has capacity, target ISQ free, no serializing instruction in flight, window empty for a serializing instruction, no missed wakeup, not a flush cycle.
-  - slot1 additionally requires: slot0 accepted, at least 2 free window entries, the two go to different groups, not both FP-opcode instructions (judged by `is_fp_opcode` without illegal gating), neither is a serializing instruction.
-- State: none.
-- Upstream/downstream: `dependency_check` (slot valid bits, serializing bits, `is_fp_opcode`, `slot_missed_wakeup`, `self_tag[0]`), `decode` (`exe_subop`, `full_decode`, FP attributes), `scoreboard` (capacity, window empty), ISQ free signals, `SerialInstructionTracker`, `system_instruction_handler` (`fs_enabled`, `frm`) → `dispatch_logic` → `accept` (i.e. `IB`'s `ib_dequeue`, which also drives allocation in `scoreboard`, `PC_File` and tag_mapping), ISQ write enables and payload selection, in-group FU index `slot_FU_Group`, `serial_set`, `effective_rm`, and allocation attributes `is_fence_i`, `may_flush`, `is_atomic`.
+- **Responsibility:** rename tables: per architectural register a busy bit and the tag of the youngest producer. Allocation occurs at dispatch, clearing at commit; a flush clears only the busy bits so the register reads its committed value again. The integer table gives priority commit, then slot 0, then slot 1, then flush; the floating-point table treats flush as an exclusive branch (same-cycle allocation and commit are suppressed and the tag keeps its previous value), which is functionally equivalent to "valid for the youngest instruction in program order".
+- **State:** 32 entries of {busy, tag} each (4-bit tags).
+- **Upstream/downstream:** upstream dispatch allocation, `commit_valid`/`commit_tag`, flush; downstream ARF read gating and `dependency_check`.
 
-**`INT_tag_mapping` / `FP_tag_mapping`** ([INT_tag_mapping.md](../modules/p1/INT_tag_mapping.md), [FP_tag_mapping.md](../modules/p1/FP_tag_mapping.md))
+**`INT_ARF` / `FP_ARF`**
 
-- Responsibility: 32 entries of `{busy, tag}` recording the latest in-flight producer of each architectural register. On `accept`, busy is set and the tag written; on commit, busy is cleared only if the tag matches, protecting younger WAW mappings; on flush, all busy bits are cleared. The INT table has 4 read ports and x0 is never busy; the FP table has 3 read ports shared by both slots.
-- State: busy and tag per entry.
-- Upstream/downstream: IB head `opnd` (read addresses, allocated rd) / `dependency_check` (`rd_write_enable`, `self_tag`) / `accept` / commit / flush → tag_mapping → `dependency_check`. FP table read addresses come from `FP_read_address_mux` (slot0's indices if slot0 is an FP opcode, otherwise slot1's).
+- **Responsibility:** architectural register files. Integer: 32×64, one write port per commit lane and four combinational read ports. Floating-point: 32×64, one write port per commit lane and three combinational read ports (rs1 to rs3). When both commit lanes write the same register file, the integer ARF takes lane 1 (the younger) and the floating-point ARF takes lane 0 (the older). Neither ARF has a flush port; only committed values are stored.
+- **State:** 32×64-bit entries each.
+- **Upstream/downstream:** upstream `commit_valid`, `commit_rd`, `commit_data` from `CompletionScoreboard`; downstream `dependency_check`, `FU_input_mux` and `isq_payload_assembly` (ARF read path).
 
-**`INT_ARF` / `FP_ARF`** ([INT_ARF.md](../modules/p1/INT_ARF.md), [FP_ARF.md](../modules/p1/FP_ARF.md))
+**`isq_payload_assembly`**
 
-- Responsibility: 32×64-bit architectural register values, written only by commit. Combinational read with no read/write bypass; values committing in the same cycle are provided to P1 separately by the commit datapath. INT reads of x0 are always 0; FP read addresses come from `FP_read_address_mux`.
-- State: register values.
-- Upstream/downstream: commit (`scoreboard` + `Buffer`) → ARF → `isq_payload_assembly`.
+- **Responsibility:** assembles the 556-bit `isq_payload_t` for each dispatched lane: selected source data and ready/wait flags per source, instruction identity, pc, `exe_subop`, immediates, full decode, prediction, fetch exception and memory sideband. It overwrites only the rounding mode and the illegal bit computed by dispatch.
+- **State:** none; combinational.
+- **Upstream/downstream:** upstream `decode`, `dependency_check`, ARFs, commit lanes, bypass, dispatch controls and `PC_File`; downstream the per-group `p1_ISQ_input_mux`.
 
-**`isq_payload_assembly`** ([isq_payload_assembly.md](../modules/top/isq_payload_assembly.md))
+**`p1_ISQ_input_mux` / `FP_read_address_mux`** (pure selection muxes, one per ISQ input and for the FP source addresses)
 
-- Responsibility: purely combinational assembly. According to the data-source selection from `dependency_check`, takes ready operands from ARF, commit data or bypass, and combines them with IB fields, decode fields, `opnd_g`, `self_tag`, in-group FU index and `effective_rm` (overriding `full_decode.rm`) into the full ISQ payload (556 bit), one per slot.
-- State: none.
-- Upstream/downstream: `IB`, `decode`, `backend_top` (`opnd_g`), `dependency_check`, ARF, commit, bypass, `dispatch_logic` → `p1_ISQ_input_mux` → group ISQs.
+- **Responsibility:** select one lane's payload per group; compute floating-point source addresses from the instruction operand fields. Both are combinational and hold no state.
 
 ### 6.4 Issue Queues
 
-**`ISQ_Group0` / `ISQ_Group1` / `ISQ_Group2` / `ISQ_Group3`** ([ISQ_Group0.md](../modules/p2p3/ISQ_Group0.md), [ISQ_Group1.md](../modules/p2p3/ISQ_Group1.md), [ISQ_Group2.md](../modules/p2p3/ISQ_Group2.md), [ISQ_Group3.md](../modules/p2p3/ISQ_Group3.md))
+**`ISQ_Group0` / `ISQ_Group1` / `ISQ_Group2` / `ISQ_Group3`**
 
-- Responsibility: one single-entry issue queue per group, written at dispatch. Unready sources snoop the four bypass lanes and capture data on a hit; in the hit cycle the instruction can already issue with bypass data through `FU_input_mux`. It issues when all sources are ready and the selected FU is ready: the external `issue_valid` means request only (sources ready and not a flush cycle) and does not include `FU_ready`; the FU accepts when `issue_valid` and its own `FU_ready` hold together, and only then does the ISQ release the entry. The free signal `isq_free_for_dispatch` already accounts for same-cycle issue, so an old instruction can issue and a new one be written in the same cycle. Flush empties it.
-- Per-group differences:
-  - G0 selects ALU0/BRU, CSR or DIV by in-group FU index; G1 selects ALU1 or MUL.
-  - G2 has 3 sources (rs3 is always an FP source; the INT / FP origin of rs1 / rs2 is chosen in P1 by `rs*_is_fp`).
-  - G3 issues to `g3_lsu_iface`, whose `FU_ready` is given by `g3_lsu_iface`; it also reports the resident instruction's `self_tag` and occupancy bit `isq_occupied` to `scoreboard` for store authorization.
-- State: one instruction payload, valid bit and per-source ready state.
-- Upstream/downstream: `dispatch_logic` / `isq_payload_assembly` → ISQ → in-group FUs; bypass → ISQ; `isq_free_for_dispatch` → `dispatch_logic`.
+- **Responsibility:** one single-entry queue per execution group. Each entry holds a header and the operand slice its group needs: G0 stores about 482 bits (identity, prediction, `full_decode`, fetch exception, immediate, two integer sources) and serves ALU0/BRU (0), CSR (1) and DIV (2); G1 stores 233 bits and serves ALU1 (0) and MUL (1); G2 stores 252 bits with three floating-point sources (rs1, rs2, rs3, FMA included) and is the only group that captures `full_decode` (for the rounding mode); G3 stores 236 bits (rs1/rs2, memory sideband, `exe_subop`) and serves the LSU (0). An entry compares the wait tags of its sources against the four bypass lanes every cycle and captures bypass data into its operand registers. It issues when its entry is valid, its operands are ready and its FU accepts; flush clears only the valid bit.
+- **State:** per group one valid bit plus header and payload registers (no pointers, counts or enum state).
+- **Upstream/downstream:** upstream `isq_wr_en` and the payload from `isq_payload_assembly` at dispatch, bypass lanes from the FUs (`bypass_capture`), Bypass from `FU_input_mux`; downstream the FUs via `issue_valid`, the operand data and the wait tags; G3 additionally exports `is_store`, `mem_funct3`, `rd_is_fp` and `isq_occupied` (entry valid in the issue cycle, used for in-place store authorization addressing).
 
 ### 6.5 Execution Units
 
-| Group | WB Lane | FU Members | Lane Selection | Notes |
-|---|---|---|---|---|
-| G0 | 0 | ALU0/BRU (`alu_simple`), CSR (`csr_unit`), DIV (`div_simple`) | `p3_arbiter_G0`, priority ALU0/BRU > CSR > DIV | Takes branches, system instructions, illegal instructions and fetch exceptions; the only lane with CSR sideband; predictor updates are sent from here |
-| G1 | 1 | ALU1 (`alu_simple`), MUL (`mul_simple`) | `p3_arbiter_G1`, priority ALU1 > MUL | Produces no exceptions, so instructions that may trap are never sent to G1 |
-| G2 | 2 | FPU (`fpu_simple`) | Direct | Carries fflags on completion |
-| G3 | 3 | `g3_lsu_iface` → external LSU | Direct | Load, store, atomics, FENCE / FENCE.I |
+| Group | FUs (requester index) | Lane | Publish offset (issue to result valid) |
+| --- | --- | --- | --- |
+| G0 | ALU0/BRU (0), CSR (1), DIV (2) | lane 0 via `p3_arbiter_G0` | 1 / 1 / 4 cycles |
+| G1 | ALU1 (0), MUL (1) | lane 1 via `p3_arbiter_G1` | 1 / 3 cycles |
+| G2 | FPU (0) | lane 2 direct | 1 cycle |
+| G3 | LSU (0): `g3_lsu_iface` | lane 3 direct | variable (completion from the cache) |
 
-**`alu_simple`** ([alu_simple.md](../modules/fu/alu_simple.md))
+**`alu_simple`** — two instances
 
-- Responsibility: single-cycle integer ALU, instantiated twice. The result is registered for one cycle, then a completion request is raised and held until arbitration succeeds. G0's ALU0/BRU additionally handles:
-  - branch and jump resolution, producing the mispredict flag and target PC;
-  - system-class sub-operations (privilege legality of ECALL, EBREAK, xRET, WFI, SFENCE.VMA, including `mstatus.TSR` trapping S-mode SRET, `TW` trapping lower-privilege WFI, `TVM` trapping S-mode SFENCE.VMA); legal WFI and SFENCE.VMA complete normally only and do not trigger a redirect;
-  - producing cause / tval for illegal instructions, fetch exceptions, ECALL and EBREAK;
-  - sending the predictor update directly to the frontend one cycle after execution, bypassing arbitration.
+- **Responsibility:** the G0 instance executes integer ALU operations, branch compare and resolution (mispredict, target, pc), privilege checks for MRET/SRET/WFI/SFENCE.VMA, and produces cause for ECALL, EBREAK, illegal instruction and fetch exceptions; its result is published on lane 0 with the branch sideband. The G1 instance executes only the integer ALU half; pc, instruction bits, prediction and fetch exception inputs are tied off. Both publish one cycle after issue and hold their result in `comp_q` (with the branch registers) until the arbiter grants.
+- **State:** per instance one completion register plus four branch-sideband registers.
+- **Upstream/downstream:** upstream the ISQ issue (`issue_valid`, operands, operands done), `winner_grant`/`loser_hold`, `global_flush_late`, SIH privilege bits (TSR, TW, TVM) and fetch exception fields; downstream the lane 0/1 result and bypass, the branch sideband (lane 0), the CSR sideband, and the writeback-hit event to the `CompletionScoreboard`.
 
-  G1's ALU1 only receives pure arithmetic sub-operations routed by dispatch, so it produces no mispredicts, exceptions or xRET.
-- State: one completion request pending arbitration; BRU additionally holds one predictor update.
-- Upstream/downstream: ISQ → FU → group arbiter; privilege state from `system_instruction_handler` → ALU0/BRU; ALU0/BRU → frontend (predictor update).
+**`csr_unit`**
 
-**`csr_unit`** ([csr_unit.md](../modules/fu/csr_unit.md))
+- **Responsibility:** executes CSR instructions: checks the privilege and the read-only legality, sends the CSR address and read/read-modify-write requests to the SIH, forms the write data for CSRRW/CSRRS/CSRRC and their immediate forms, and produces a single lane 0 completion with the CSR sideband (`is_csr`, `csr_write_enable`, `csr_addr`, `csr_wdata`). The completion is produced in the cycle after issue and held until the G0 arbiter grants; the SIH stages the write until commit.
+- **State:** a busy flag and one completion record of five fields.
+- **Upstream/downstream:** upstream ISQ issue, `winner_grant`/`loser_hold`, flush, dispatch allocation (`csr_addr`); downstream the SIH (read request and CSR sideband), lane 0 completion, bypass, and writeback-hit to the window.
 
-- Responsibility: CSR execution. In the issue cycle it reads the old CSR value provided by `system_instruction_handler`, checks whether the address is implemented, privilege, TVM and FS legality, and writes to read-only CSRs, computes the rd writeback result and the CSR write data, registers them and raises a completion request held until arbitration succeeds. The CSR write intent is passed through the G0 arbiter's CSR sideband to `system_instruction_handler`, which stages it; it takes effect only at commit.
-- State: one completion request pending arbitration.
-- Upstream/downstream: `ISQ_Group0` → `csr_unit` → `p3_arbiter_G0`; `system_instruction_handler` ↔ `csr_unit` (CSR address and old value, privilege level, TVM, FS state).
+**`mul_simple`**
 
-**`div_simple` / `mul_simple`** ([div_simple.md](../modules/fu/div_simple.md), [mul_simple.md](../modules/fu/mul_simple.md))
+- **Responsibility:** integer multiply (RV64M, including the high-part variants): the product is computed in the issue cycle and held in three pipeline steps (count, load, hold) until the G1 arbiter grants, giving a three-cycle publish latency. It does not raise exceptions.
+- **State:** count, busy flag, result registers and a hold-valid flag.
+- **Upstream/downstream:** upstream the G1 ISQ issue and operands, `p3_arbiter_G1` grant/hold, flush; downstream lane 1 via the G1 arbiter (through `FU_input_mux`), bypass, and writeback-hit.
 
-- Responsibility: multi-cycle integer divide / remainder (G0) and multiply (G1), both with a fixed countdown. After completion the request is held until arbitration succeeds, and no new issue is accepted meanwhile.
-- State: execution countdown and result.
-- Upstream/downstream: ISQ → FU → group arbiter.
+**`div_simple`**
 
-**`fpu_simple`** ([fpu_simple.md](../modules/fu/fpu_simple.md))
+- **Responsibility:** integer divide and remainder (RV64M): issue starts a two-count delay followed by a load cycle and a hold cycle, giving a four-cycle publish latency; division by zero and signed overflow produce the architecturally defined results rather than an exception. It is published on lane 0 through `p3_arbiter_G0` and uses the G0 priority only when no younger-priority requester wins.
+- **State:** 2-bit count, busy flag, operand/result registers and a writeback-valid register.
+- **Upstream/downstream:** upstream G0 ISQ issue and operands, `p3_arbiter_G0` grant/hold, flush; downstream lane 0 via the G0 arbiter, bypass, writeback-hit.
 
-- Responsibility: RV64FD floating-point execution. Computes combinationally, registers for one cycle, then publishes writeback and bypass together; G2 has no arbiter. `FU_ready` is 0 in the cycle after issue. Uses the `effective_rm` snapshotted at dispatch; fflags are sent with completion.
-- State: one registered completion result.
-- Upstream/downstream: `ISQ_Group2` → `fpu_simple` → lane 2.
+**`fpu_simple`**
 
-**`g3_lsu_iface`** ([g3_lsu_iface.md](../modules/lsu/g3_lsu_iface.md))
+- **Responsibility:** executes RV64F/D floating-point operations (arithmetic, FMA, conversions, comparisons, moves, and the rounding-mode handling from `full_decode`). It computes the IEEE-754 result combinationally and registers it, publishing on lane 2 one cycle after issue. It has no G2 arbiter and therefore no grant/hold handshake: `FU_ready = !busy_q`. It reports only the accrued `fflags` (the CSR sideband); illegal floating-point encodings are not reported here, they are routed to the G0 ILLEGAL path at dispatch. No FP exception is raised by the FU.
+- **State:** a busy flag and one writeback payload register (result, tag, `fflags`).
+- **Upstream/downstream:** upstream G2 ISQ issue and the three operands, `frm`/`fflags` from the SIH, flush; downstream lane 2 result and bypass, writeback-hit to the window and `fflags` update to the SIH.
 
-- Responsibility: bridge between G3 and the external LSU.
-  - Converts `ISQ_Group3` issues into LSU issues and records in-flight requests by tag; the `FU_ready` given to `ISQ_Group3` requires that the tag is not in flight and that the LSU asserts `lsu_be_issue_ready`.
-  - Store authorization: at issue, reads the `scoreboard` authorization bit `st_br_resolve` (valid for plain stores only) and sends it with the LSU issue; for stores already sent to the LSU, converts the tagged `store_wakeup_valid` into the tagless `be_lsu_store_wakeup_valid` on the LSU boundary. If the wakeup arrives before the target store has been sent to the LSU, the authorization is held pending and delivered in the cycle that store issues; this is a fallback path and unreachable in normal operation. At most one authorization is pending at a time.
-  - Merges the LSU load-side bypass and final writeback (done / exception) into lane 3's completion and bypass; `be_lsu_entry_ready` is always 1 except in reset and flush cycles.
-  - On flush, clears all bridge state and discards final results arriving in that cycle.
-- State: per-tag in-flight, authorization-pending, load-complete and done flags, plus staged load data.
-- Upstream/downstream: `ISQ_Group3`, `scoreboard` → `g3_lsu_iface` ↔ external LSU; `g3_lsu_iface` → lane 3.
+**`g3_lsu_iface`**
+
+- **Responsibility:** the only exit of the backend to the cache/LSU interface. It maintains a 16-entry table indexed by tag. On issue of a G3 instruction it classifies the request (`req_property` one-hot: load, store, AMO, LR, SC, fence, fence.i, sfence) from `exe_subop` and emits `be_lsu_issue_valid` with `be_lsu_issue_pld` (12 fields: `self_tag`, `epoch_bit`, `exe_subop`, `mem_funct3`, `rd_is_fp`, `rs1_data`, `rs2_data`, `imm_valid`, `imm_data`, `is_store`, `st_br_resolve`, `req_property`), or, on a trigger match, suppresses the cache request and completes as an exception. It accepts three independent response channels from the cache — writeback payload, `rob_done` tag, and exception (tag, cause, tval) — plus the bypass channel. A table entry is completable when its completion permission has arrived (and, for a read-side operation, its writeback data is present) or when an exception has arrived; the interface then reports the lowest completable tag as a lane 3 completion, releases the table entry, raises the bypass at completion time for a read-side non-exception operation, and signals writeback-hit to the window. Read-side operations (load, LR, AMO, the read part of SC) wait for both `rob_done` and writeback; pure stores and fences wait only for `rob_done`.
+- **Store/load authorization:** an ordinary store is issued only with `st_br_resolve = 1`: `issue_hold_store` holds it while neither the same-cycle `st_br_resolve` (combinational forwarding from the window's in-place set) nor `auth_held_q[tag]` is present. A store authorized while already in the table is forwarded to the cache as `be_lsu_wakeup_valid/tag`. A load sets `load_needs_auth`; at the ROB head, still live and with no store authorization in the same cycle, it receives `load_authorize`, which drives `be_lsu_wakeup_valid/tag` (tag = head tag) and `head_load_authorize` towards the IRU. `be_lsu_writeback_ready` is driven as `rst_n && !global_flush_late` (gated directly by reset and flush; the backend keeps no writeback buffer). All valid outputs are suppressed in a flush cycle.
+- **Bypass:** two sources: the cache's independent bypass channel (fixed latency, no ready, matched by tag only if the tag is live in the table) takes priority; if no bypass arrives for a read-side completion, the data is published from the stored writeback data at the completion cycle.
+- **State:** per tag `live`, `read_side_q`, `wb_q`, `done_q`, `exc_q`, `auth_held_q` bit vectors, `load_needs_auth`, and `data_q`, `tval_q`, `cause_q` arrays, plus the request property derived from `exe_subop`. No enum FSM: the state is the decoding of these bits (empty, wait, ready, exception).
+- **Upstream/downstream:** upstream the G3 ISQ (issue, operands, request fields), `store_wakeup` from the window, the trigger match, the SIH (PMP) and the Cache responses; downstream the cache/LSU ports (`be_lsu_issue_*`, `be_lsu_wakeup_*`, `be_lsu_writeback_ready`), lane 3 result and bypass, the writeback-hit to the window, and `head_load_authorize` to the IRU.
 
 ### 6.6 Writeback Arbitration
 
-**`p3_arbiter_G0` / `p3_arbiter_G1`** ([p3_arbiter_G0.md](../modules/p2p3/p3_arbiter_G0.md), [p3_arbiter_G1.md](../modules/p2p3/p3_arbiter_G1.md))
+**`p3_arbiter_G0` / `p3_arbiter_G1`**
 
-- Responsibility: stateless fixed-priority arbitration. Each cycle it selects one completion request in the group as the group lane's writeback and bypass; bypass is valid only if the winner has no exception. The winner gets a grant and losers get a hold; losers keep their requests and stop accepting new issues. `p3_arbiter_G0` also sends the winning CSR result to `system_instruction_handler` as the CSR sideband. The arbiter only forwards the winner's fields; fields that are always 0 within the group are driven by the FUs themselves. G2 and G3 each have a single source and drive their lanes directly without an arbiter.
-- State: none.
-- Upstream/downstream: in-group FUs → arbiter → lane writeback (`scoreboard` records events, `Buffer` stores data) and lane bypass (four ISQs, `dependency_check`, `isq_payload_assembly`).
+- **Responsibility:** selects one completion requester per cycle within the group. G0 has three requesters — ALU0/BRU (0), CSR (1), DIV (2) — and grants the lowest requesting index. G1 has two — ALU1 (0), MUL (1) — and grants the lowest requesting index (the RTL resolves the pair with a descending priority chain whose final winner is index 0). The granted requester receives `winner_grant`; every other requesting FU receives `loser_hold` and keeps its result. The winner also drives the lane: lane 0 carries the CSR sideband and the branch sideband (G0), lane 1 is the G1 result. G2 and G3 have no arbiter; `fpu_simple` and `g3_lsu_iface` drive lanes 2 and 3 directly. The arbiters do not connect flush: each FU gates its own accept with `!global_flush_late`. There is no anti-starvation logic; a loser waits at most for the older winners to commit in order.
+- **State:** none; combinational.
+- **Upstream/downstream:** upstream the completion requests of the FUs (`request_valid`, payload, sidebands); downstream `winner_grant`, `loser_hold`, the selected lane payload and bypass, and the sidebands to the `CompletionScoreboard` and the SIH.
 
-### 6.7 Completion and Commit
+**`FU_input_mux`** (one per operand source inside each ISQ; not listed as a sub-module) selects the source data from the captured ISQ register, the same-cycle bypass and the four bypass lanes with `rsX_ready` having priority over bypass hits.
 
-**`scoreboard`** ([scoreboard.md](../modules/p4/scoreboard.md))
+**Result lanes and bypass.** Four lanes publish per cycle: lane 0 (G0 arbiter), lane 1 (G1 arbiter), lane 2 (FPU), lane 3 (LSU). Each lane carries `Result_valid`, `tag_out`, `result_data` (plus the sidebands above) to `Buffer`, the `CompletionScoreboard` and the SIH. The same four results form the bypass bus broadcast to the four ISQs, `dependency_check` and `isq_payload_assembly`.
 
-- Responsibility: the retirement-side resolution hub, managing the 16-entry circular in-flight window.
-  - At dispatch, allocates by `accept` and records the destination register plus store, atomic, FENCE.I and `may_flush` attributes.
-  - At writeback, records execution completion, along with exception, mispredict and xRET events and the corresponding cause / tval / target PC / fflags; writebacks in a flush cycle are not recorded.
-  - Each cycle resolves from the head: commits 0–2 instructions in order, and may select one recovery event in the same cycle for `flush_model`. Resolution happens only when head0 has finished execution. Recovery priority is head0 exception > interrupt > head0 xRET, FENCE.I or mispredict. Exceptions and interrupts do not commit head0; xRET, FENCE.I and mispredict commit head0 and recover in the same cycle. On an interrupt, if head0 is a completed, exception-free store / atomic, head0 is committed first and the interrupt is taken at head1 (requires head1 valid); otherwise the interrupt is taken at head0. head1 is evaluated only after head0 commits normally (a head1 exception recovers at head1; FENCE.I or mispredict commits head1 and recovers in the same cycle). When both write an FP destination register, only head0 commits. On recovery, tail rolls back to the post-commit head.
-  - Store authorization: a plain store is authorized once all older instructions that may flush are safely resolved. If the prefix is already all safe at allocation, the authorization bit is recorded directly; otherwise the oldest unauthorized store is authorized when the condition is met, there is no recovery in the cycle, and the store has no writeback in that cycle: if it is still resident in `ISQ_Group3`, the authorization bit is recorded in place and read by `g3_lsu_iface` at issue; if already sent to the LSU, `g3_lsu_iface` is notified with `store_wakeup_valid` (tagged).
-  - Interrupts are not taken while there is still an authorized but uncommitted store.
-- State: head / tail pointers; per-entry execution-complete, authorized, wakeup-sent, attributes and event records.
-- Upstream/downstream: P1 modules such as `dispatch_logic` (allocation), `ISQ_Group3` (`self_tag`, `isq_occupied`), lane writeback, `system_instruction_handler` (`interrupt_pending`) → `scoreboard` → commit events (`INT_ARF` / `FP_ARF`, tag_mapping, `SerialInstructionTracker`, `system_instruction_handler`, `dependency_check`, and the `Buffer` read address), `flush_model` and `PC_File` (`flush_tag`), `g3_lsu_iface`; window capacity, tail and valid / exec_done bitmaps → `dispatch_logic`, `dependency_check`.
+### 6.7 Completion, Commit and Recovery
 
-**`Buffer`** ([Buffer.md](../modules/p4/Buffer.md))
+**`CompletionScoreboard`**
 
-- Responsibility: 16×64-bit result storage, written by tag from the 4 lanes and read by the head0 / head1 tags as commit data. Not connected to flush; window validity is determined by `scoreboard`.
-- State: per-entry result data.
-- Upstream/downstream: lane writeback → `Buffer` → commit data (ARF, `isq_payload_assembly`).
+- **Responsibility:** owns the 16-entry retirement window. Per entry it keeps the allocation fields (pc, instruction bits, destination register and register-class flags, use flags, CSR/system class bits such as WFI, MRET, SRET, FENCE.I, SFENCE.VMA, atomic, store, branch, FP-write), the execution status (`exec_done`), the store-authorization state (`store_wakeup_issued`, `st_br_resolve`), the exception/branch recovery fields (exception valid, cause, tval, mispredict, target pc) and the epoch wrap bit. It records a writeback-hit per lane, allocates at dispatch, advances the head on commit and rolls the tail back to the next head on flush. It presents `head0`/`head1` views to the IRU, the store authorization (`store_wakeup_valid/tag`) to `g3_lsu_iface`, the commit bundle to the ARFs, tag mappings, SIH, tracker and `backend_top`, the completion bits to `dependency_check`, and `any_plain_store_authorized_live` (any live entry with `st_br_resolve` or `store_wakeup_issued`) to the IRU together with capacity (`can_alloc_1/2`), `buffer_empty` and the tail tag. The in-place `st_br_resolve` read port is forwarded combinationally in the same cycle as the store's issue.
+- **State:** head/tail pointers with wrap bit, per-tag allocation, execution, authorization and exception/branch records, epoch bit per tag.
+- **Upstream/downstream:** upstream dispatch allocation, the four lanes' writeback-hits, `commit_valid`/`flush_*` from the IRU, the exception and branch sidebands, and the ISQ G3 fields; downstream the IRU, `g3_lsu_iface`, ARFs, tag mappings, SIH, tracker, `flush_model` and `dependency_check`.
 
-**`PC_File`** ([PC_File.md](../modules/p4/PC_File.md))
+**`Buffer`**
 
-- Responsibility: 16×64-bit instruction PC storage, written by `self_tag` at dispatch. One recovery read port (indexed by `scoreboard`'s `flush_tag`) feeds `flush_model` as the base for EPC and FENCE.I.
-- State: per-entry instruction PC.
-- Upstream/downstream: `IB` / `accept` (write), `scoreboard` (`flush_tag`) → `PC_File` → `flush_model`.
+- **Responsibility:** result side table of 16 entries × 64 bits. Four lanes write at their tag; the two commit lanes read the data of the head entries for the commit bundle. It has no flush port; validity follows the window.
+- **State:** 16×64-bit results.
+- **Upstream/downstream:** upstream the four lane results; downstream the commit bundle (`commit_data[1:0]`).
 
-**`flush_model`** ([flush_model.md](../modules/p4/flush_model.md))
+**`PC_File`**
 
-- Responsibility: stateless recovery exit. There are six `recovery_kind`s: MISPREDICT, EXCEPTION, MRET, INTERRUPT, FENCE_I, SRET (encodings 0–5, 6–7 reserved), all of which redirect the frontend. The redirect PC is selected by `recovery_kind`: mispredict target, `mepc`, `sepc`, the next instruction after FENCE.I (PC + 4), or the trap vector (queried from `system_instruction_handler` with cause and interrupt flag). In the same cycle it issues `global_flush_late`, the frontend redirect (plus icache invalidation for FENCE.I), and the trap / xRET state-write packet `trap_state_write` to `system_instruction_handler` (EXCEPTION, INTERRUPT, MRET, SRET).
-- State: none.
-- Upstream/downstream: `scoreboard`, `PC_File`, `system_instruction_handler` → `flush_model` → frontend, `system_instruction_handler`, and the backend-wide flush broadcast.
+- **Responsibility:** pc side table of 16 entries × 64 bits. Written at dispatch with the instruction pc; read at commit for the trace pc (`trace_pc[1:0]`, which feeds the commit branch bundle) and by `flush_tag` for the exception pc (`inst_pc` to `flush_model`). No flush port.
+- **State:** 16×64-bit pcs.
+- **Upstream/downstream:** upstream dispatch accept, `self_tag`, pc; downstream the commit branch bundle and `flush_model`.
+
+**`IRU`**
+
+- **Responsibility:** the retirement and recovery decision. Combinational, plus one state bit. It evaluates head 0 first; head 1 is considered only when head 0 commits normally:
+  1. head 0 not valid or not done: no decision;
+  2. head 0 has an exception: no commit, flush with kind EXCEPTION and `flush_tag = head0_tag`;
+  3. head 0 is WFI and `wfi_wake` is present: commit head 0 and flush with kind SFENCE_VMA (the WFI wake-up path);
+  4. an interrupt is pending and the boundary allows it: no commit of an irrevocable head; if head 0 is irrevocable (a completed store, an atomic, or a load that has received its bus authorization) and head 1 is valid, head 0 commits and the interrupt is taken at head 1 (`flush_tag = head1_tag`), otherwise head 0 is flushed with `flush_tag = head0_tag`; interrupt pending is not taken while `any_plain_store_authorized_live` is set;
+  5. head 0 is MRET, SRET, FENCE.I, SFENCE.VMA or a mispredicted branch: commit head 0 and flush, kind priority MRET > SRET > FENCE_I > SFENCE_VMA > MISPREDICT;
+  6. otherwise commit head 0 and evaluate head 1 with the same rules. When both heads commit, head 1's commit is withdrawn if both are branches or both write a floating-point register; if that withdrawn commit had produced a flush, the flush is withdrawn too and `flush_tag` returns to the head 0 tag.
+  It outputs `commit_valid[1:0]`, `flush_valid`, `flush_tag`, `recovery_kind`, `flush_decided` (the flush decision before the head 1 withdrawal, used to gate store wakeup) and `wfi_wait` (head 0 is a done, non-excepting WFI waiting for wake-up). Its only state bit records that a load needing bus authorization has been issued at the head; it is set on `head_load_authorize` and cleared at commit or flush of head 0.
+- **State:** one bit (`nc_ld_issued_q`); no enum FSM.
+- **Upstream/downstream:** upstream the head views from `CompletionScoreboard`, `interrupt_pending`/`wfi_wake` from the SIH and `head_load_authorize` from `g3_lsu_iface`; downstream `commit_valid[1:0]` to the ARFs, tag mappings, SIH, tracker, window and `backend_top`; `flush_*` and `recovery_kind` to `flush_model`; `wfi_wait` to the frontend via `backend_top`.
+
+**`flush_model`**
+
+- **Responsibility:** converts the IRU decision (`flush_valid`, `recovery_kind`) and the attached recovery information into control events. It selects the recovery pc: for MISPREDICT the mispredict target; for EXCEPTION the exception pc from `PC_File` (`inst_pc`) and exception fields; for MRET/SRET the SIH `mepc`/`sepc`; for INTERRUPT the SIH trap vector and interrupt cause; for FENCE.I, SFENCE.VMA and the WFI wake-up pc+4. It asserts `global_flush_late` (to the frontend IB and 17 backend receivers), `redirect_valid`/`redirect_pc`, `frontend_icache_invalidate` for FENCE.I, `sfence_vma` (for SFENCE.VMA, WFI wake-up, and dispatched writes of `satp` or implemented PMP CSRs), and `trap_state_write` for EXCEPTION, MRET, SRET and INTERRUPT.
+- **State:** none; combinational.
+- **Upstream/downstream:** upstream `IRU`, `CompletionScoreboard` (mispredict target and exception fields), `PC_File` and the SIH (trap vector, mepc, sepc, interrupt cause); downstream `global_flush_late`, redirect, `frontend_icache_invalidate`, `sfence_vma` and `trap_state_write`.
 
 ### 6.8 System Instructions and Serialization
 
-**`SerialInstructionTracker`** ([SerialInstructionTracker.md](../modules/p4/SerialInstructionTracker.md))
+**`SerialInstructionTracker`**
 
-- Responsibility: records the single in-flight serializing instruction. Set when a serializing instruction is accepted; cleared when the instruction with the same tag commits or on flush. While set, `dispatch_logic` dispatches nothing.
-- State: one valid bit and one tag.
-- Upstream/downstream: `dispatch_logic` (`serial_set`), commit, flush → `SerialInstructionTracker` → `dispatch_logic` (`serial_inflight_valid`).
+- **Responsibility:** tracks whether a serial instruction is in flight. `serial_set` from dispatch (with the tag) sets the valid bit and tag; it is cleared when the matching tag commits or on any flush. `serial_inflight_valid` blocks all younger dispatch in `dispatch_logic`.
+- **State:** one valid bit and the in-flight tag.
+- **Upstream/downstream:** upstream `serial_set`/`serial_set_tag` from `dispatch_logic`, `commit_valid`/`commit_tag` from the IRU, flush; downstream `serial_inflight_valid` to `dispatch_logic`.
 
-**`system_instruction_handler`** ([system_instruction_handler.md](../modules/p4/system_instruction_handler.md))
+**`system_instruction_handler`**
 
-- Responsibility: sole owner of architectural CSRs and privilege state, including `mstatus`, interrupt enable and pending, trap vectors, EPC, cause, tval, scratch, delegation, `satp`, counters, `fflags`, `frm`, and the current privilege level.
-  - CSR write: a single staging entry captures G0's CSR sideband and writes it when the corresponding tag commits; on flush it is simply discarded, since architectural CSRs are never written during speculation and nothing needs to be rolled back.
-  - Performs trap entry (delegated to S when taken from a non-M mode and the corresponding `medeleg` / `mideleg` bit is set) and MRET / SRET return according to the state-write packet from `flush_model`.
-  - Implements M/S/U and resets in M mode. `mstatus.MPP` is WARL-clamped to implemented privilege levels; in `mip` only SSIP has storage, and MEIP/MTIP/MSIP are views of external levels; the MODE of `mtvec` / `stvec` accepts Direct / Vectored as WARL, with Vectored applying to interrupts only; `satp.MODE` accepts Bare / Sv39 / Sv48 as WARL, and writes with any other MODE leave the whole register unchanged.
-  - Accumulates fflags at commit. FS is set to Dirty when a retiring instruction writes an FP destination register or has non-zero fflags; CSR instructions writing `fflags` / `frm` / `fcsr` also set Dirty at commit.
-  - Provides CSR read ports, the current privilege level, `mstatus.TVM/TW/TSR`, FP control (`frm`, `fs_enabled`), `mepc` / `sepc`, the trap vector, and the interrupt request `interrupt_pending` with interrupt cause.
-- State: all architectural CSRs, the current privilege level, one staged CSR write.
-- Upstream/downstream: `p3_arbiter_G0` (CSR sideband), commit, `flush_model`, `mip_*` → `system_instruction_handler` → `csr_unit`, ALU0/BRU, `dispatch_logic`, `scoreboard`, `flush_model`.
+- **Responsibility:** holds the architectural CSR state and the privilege and trap logic. State includes `mstatus` (the implemented fields), `mie`, the writable `mip` bits (the machine interrupt bits have no storage; external, timer, software and supervisor interrupt levels arrive as `mip_meip`, `mip_mtip`, `mip_msip`, `mip_seip`), `mcounteren`/`scounteren`, 16 PMP configuration and address entries, `mtvec`/`stvec`, `mepc`/`sepc`, `mcause`/`scause`, `mtval`/`stval`, `mscratch`/`sscratch`, `mcycle`/`minstret`, `fflags`/`frm`, `medeleg`/`mideleg`, `satp` and the four-field CSR stage. It serves the CSR read and read-modify-write data to `csr_unit`; stages a CSR write produced by a lane 0 completion and applies it when the staging tag is on either commit lane (CSR-Stage; a flush discards the staged write, and applying takes priority over a same-cycle capture). It produces `trap_vector`, `mepc`, `sepc`, `interrupt_cause` for `flush_model`; `interrupt_pending` and `wfi_wake` for the IRU; privilege, `frm`, FP-enabled and `mstatus.TVM`/`TW`/`TSR` to the FUs and dispatch; `satp`, `mstatus.SUM`/`MXR`, data privilege and fetch VM enable to the cache/frontend side; and decoded PMP configuration (`pmp_entries`, 16 entries) to the cache, frontend and `g3_lsu_iface`. On `trap_state_write` it updates privilege, interrupt enable state, `mepc`/`sepc`, `mcause`/`scause` and `mtval`/`stval` as appropriate for the kind (exception, interrupt, MRET, SRET).
+- **State:** all CSRs listed above and the CSR stage record.
+- **Upstream/downstream:** upstream commit bundle, `csr_unit` requests and lane 0 CSR sideband, trap write from `flush_model`, interrupt levels, `hart_id`; downstream the CSR read data, privilege/FP status, trap information to `flush_model`, interrupt/WFI status to the IRU, PMP and address-translation state to the cache/frontend/`g3_lsu_iface`.
+
+**`or_trigger`**
+
+- **Responsibility:** single debug trigger with native addressing (RISC-V Debug Specification 1.0 `mcontrol` field layout). `tselect` is hardwired to 0 and `tinfo` is 0x4 (CSRs at 0x7A0, 0x7A1, 0x7A2 and 0x7A5). It holds the trigger address, the match mode and size, the access type enables (`m`/`s`/`u`), the action bits (`mte`/`mpte`), and compares the head instruction's pc and address against the trigger. An execute match on the G0 instruction overrides a fetch exception as a breakpoint (cause 3, `tval` = pc); a data match is reported as `enabled_access[2:0]` to `g3_lsu_iface`, which suppresses the cache request and completes the access as an exception. The trigger CSR writes come from the SIH; the fetch compare also uses the trigger at the head of the pipeline.
+- **State:** trigger address (64 bits), match control, access-type enables and `mte`/`mpte` bits.
+- **Upstream/downstream:** upstream SIH trigger-CSR writes and privilege/delegation state; downstream `enabled_access[2:0]` to `g3_lsu_iface`, the fetch compare in `backend_top`, and the G0 exception path.
