@@ -3,7 +3,7 @@
 #     + rv64mi(16) + rv64si(7)
 # Paths are relative to $ISA_MODEL_ROOT/isa_case unless $CASE_ROOT is set.
 #
-# Optional superset of cases_237.list, kept for reference only (regress_237.sh is the
+# Optional superset of cases_236.list, kept for reference only (regress_236.sh is the
 # gated suite).  The two ma_data cases are known red and are not part of this package's
 # acceptance: rv64ui-p-ma_data needs misalign semantics the model does not model,
 # rv64ui-v-ma_data times out.  See docs/CASE_INVENTORY.md.

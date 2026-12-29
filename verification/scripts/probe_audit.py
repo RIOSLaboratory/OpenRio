@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""跑 cases_237 全量，汇总 [PROBE] 结构饱和探针结果 -> probe_audit.tsv"""
+"""跑 cases_236 全量，汇总 [PROBE] 结构饱和探针结果 -> probe_audit.tsv"""
 import os, re, subprocess, sys, glob
 
 ROOT = "/work/home/danielle/v5"
 TAG = "probe1"
-LIST = os.path.join(ROOT, "or_cosim/cfg/cases/cases_237.list")
+LIST = os.path.join(ROOT, "or_cosim/cfg/cases/cases_236.list")
 LOGDIR = os.path.join(ROOT, "or_cosim/sim/verilator_%s/log/rtl_core" % TAG)
 OUT = os.path.join(ROOT, "probe_audit.tsv")
 

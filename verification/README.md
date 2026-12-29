@@ -42,12 +42,12 @@ export VERILATOR=/path/to/verilator   # or source your machine's environment scr
 bash scripts/env_check.sh            # self-check: toolchain / model / case list
 bash scripts/build.sh <tag>          # build (about 60–95 s)
 bash scripts/run_smoke.sh <tag>      # 5 smoke cases, expect 5/5
-bash scripts/regress_237.sh <tag> 16 # expect PASS=236 FAIL=0
+bash scripts/regress_236.sh <tag> 16 # expect PASS=236 FAIL=0
 ```
 
 Single case: `bash scripts/run_one.sh rv64ua/rv64ua-v-amoadd_d.riscv <tag>`
 
-> The script name `regress_237.sh` is a historical artifact; the **list contains 236 cases** (excluding `rv64mi-p-access`).
+> The regression script and list are `regress_236.sh` and `cases_236.list`; the **list contains 236 cases** (excluding `rv64mi-p-access`).
 > Every new tag must be `build` first and then `regress`; `regress` only runs, it does not build.
 
 ## 3. Directory
@@ -57,14 +57,14 @@ Single case: `bash scripts/run_one.sh rv64ua/rv64ua-v-amoadd_d.riscv <tag>`
 | `src/core/` | Core RTL (BE FU replaced with open-source operators); `core.f` is the single entry point and internally includes `cache/cache.f`; `be/fu/third_party/` holds the minimal CVA6/CVFPU extracts and provenance |
 | `or_cosim/tb/` | Testbench `be_tb_top`; `top/mem_server.svh` is the line memory server |
 | `or_cosim/cfg/filelist/tb_core.f` | TB file list |
-| `or_cosim/cfg/cases/cases_237.list` | Default regression list (236 cases) |
+| `or_cosim/cfg/cases/cases_236.list` | Default regression list (236 cases) |
 | `or_cosim/cfg/cases/embench_baremetal/` | 19 original Embench bare-metal ELFs |
 | `or_cosim/docs/` | Documentation on counter injection, HTIF/Embench baseline, change history, etc.; `docs/coverage/TB_CAPABILITY.md` describes TB capabilities and coverage |
 | `isa_model/` | Precompiled reference model, headers, 236 case ELFs, model patch |
-| `scripts/` | `env_check` / `build` / `run_one` / `run_smoke` / `regress_237` / `regress_embench` / event checks |
+| `scripts/` | `env_check` / `build` / `run_one` / `run_smoke` / `regress_236` / `regress_embench` / event checks |
 | `stress_corpus/` | Generation/run scripts, startup and linker scripts, and documentation for the 2000 random stress tests (the corpus is not checked in, see §7) |
 
-Outputs are organized per tag: `or_cosim/sim/verilator_<tag>/regress/rtl_core/cases_237/`.
+Outputs are organized per tag: `or_cosim/sim/verilator_<tag>/regress/rtl_core/cases_236/`.
 
 ## 4. FAQ
 
@@ -74,7 +74,7 @@ Outputs are organized per tag: `or_cosim/sim/verilator_<tag>/regress/rtl_core/ca
 | Loading the ISA library reports `GLIBC_2.2x not found` | Wrong verilator/model selected: the model in this package was built against glibc 2.39 (highest symbol `GLIBC_2.38`); on machines with an older glibc, rebuild per `isa_model/model-patches.diff` and do not mix in a newer `.so` from elsewhere |
 | `no is_good=1 in log` | Check the tail of `or_cosim/sim/verilator_<tag>/log/rtl_core/<case>_1/sim.log` |
 | Case not found | `CASE_ROOT` is polluted by the external environment; run `unset CASE_ROOT` and retry |
-| Message says list 237 does not match 236 | Use the actual entry count of the list; this package has 236 |
+| Message says the list entry count does not match | Use the actual entry count of the list; this package has 236 |
 
 ## 5. Embench (19 bare-metal)
 
@@ -91,8 +91,8 @@ shipped with the snapshot in `or_cosim/cfg/cases/embench_baremetal/`. The origin
 ## 6. 236 ISA cases (`isa_case`)
 
 The 236 default regression cases come from the **official RISC-V [riscv-tests](https://github.com/riscv-software-src/riscv-tests)** RV64 ISA tests.
-They are precompiled into ELFs under `isa_model/isa_case/` (file extension `.riscv`), and the list is `or_cosim/cfg/cases/cases_237.list`
-(`# expected=236`; the list filename `cases_237` is historical). The 236 cases in `isa_case/` correspond one-to-one with the list.
+They are precompiled into ELFs under `isa_model/isa_case/` (file extension `.riscv`), and the list is `or_cosim/cfg/cases/cases_236.list`
+(`# expected=236`). The 236 cases in `isa_case/` correspond one-to-one with the list.
 The current list does not include `rv64mi-p-access`. Case counts by directory are as follows:
 
 | Directory | Cases | Coverage |

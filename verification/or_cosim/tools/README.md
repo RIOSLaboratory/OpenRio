@@ -82,14 +82,14 @@ Both lists are in `or_cosim/cfg/cases/`, and the first line, `# expected=N`, is 
 
 | List | Entries | Purpose |
 | --- | --- | --- |
-| `cases_237.list` | 237 | 214 I/M/A/F/D/C user-mode cases, 16 M-mode cases, and 7 S-mode cases |
+| `cases_236.list` | 236 | 214 I/M/A/F/D/C user-mode cases, 15 M-mode cases, and 7 S-mode cases |
 | `cases_embench.list` | 19 | Embench `orbe-baremetal` |
 
-The fourth argument to `regress.sh` is the list file; when omitted, `cases_237.list` is used. Relative entries are resolved
+The fourth argument to `regress.sh` is the list file; when omitted, `cases_236.list` is used. Relative entries are resolved
 against `$ISA_MODEL_ROOT/isa_case` by default; for Embench, use `CASE_ROOT` to point to the ELF directory:
 
 ```bash
-# 237 ISA cases, using the built rtl_core and the default 2 million cycle limit
+# 236 ISA cases, using the built rtl_core and the default 2 million cycle limit
 tools/regress.sh rtl_core <tag> 8
 
 # 19 Embench cases (intranet; ELFs unpacked from the --with-embench package)

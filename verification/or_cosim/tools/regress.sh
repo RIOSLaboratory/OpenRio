@@ -5,7 +5,7 @@
 #   case-list: one path per line; '#' comments and blank lines are ignored.
 #              Relative entries resolve against CASE_ROOT, which defaults to
 #              $ISA_MODEL_ROOT/isa_case; absolute entries are used as-is.
-#              When omitted, cfg/cases/cases_237.list is used (237 ISA cases).
+#              When omitted, cfg/cases/cases_236.list is used (236 ISA cases).
 # Environment:
 #   CASE_ROOT    directory used to resolve relative entries (default: $ISA_MODEL_ROOT/isa_case)
 #   SIM_TIMEOUT  cycle limit forwarded to verilator_cosim.sh (default: 2000000)
@@ -19,8 +19,8 @@ or_cosim=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DUT=${1:-rtl_core}
 TAG=${2:-$(date +%Y%m%d)}
 JOBS=${3:-4}
-LIST=${4:-$or_cosim/cfg/cases/cases_237.list}
-[[ -n "$LIST" ]] || LIST=$or_cosim/cfg/cases/cases_237.list
+LIST=${4:-$or_cosim/cfg/cases/cases_236.list}
+[[ -n "$LIST" ]] || LIST=$or_cosim/cfg/cases/cases_236.list
 LIST=$(cd "$(dirname "$LIST")" && pwd)/$(basename "$LIST")
 [[ -r "$LIST" ]] || { echo "error: case list not readable: $LIST" >&2; exit 1; }
 [[ -n "${SIM_TIMEOUT:-}" ]] && export SIM_TIMEOUT
