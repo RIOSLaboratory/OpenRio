@@ -12,7 +12,7 @@ The frontend fetches one **16-byte line** per cycle and processes it through fou
 
 The ICache is 16 KiB (64 sets × 4 ways) with 64-byte lines, VIPT; the L1BTB is 256 sets × 4 ways and is the only branch predictor. The BPF holds prediction snapshots and training updates, and a 16-entry committed/speculative RAS handles returns. Prediction correction has three layers — L1BTB in S2, PRECHECK in S3 and the backend redirect at commit — with priority BE recover > PRECHECK redirect > L1BTB redirect > sequential fetch. The 16-entry IB is the only decoupling point between frontend and backend. The frontend holds no architectural state; page-table walks, L2 refills and uncacheable IO use the shared MMU, NoC and IO interfaces.
 
-See the [Frontend HAS](docs/FE/or_fe_has_V1.0.md).
+See the [Frontend HAS](docs/FE/or_fe_has.md).
 
 ![OR frontend architecture](Appendix/OR_FE_ARCHITECTURE_VIEW.svg)
 
@@ -24,7 +24,7 @@ The 16-entry retirement window holds control state and results in the `Completio
 
 The current execution-unit wrappers keep the OpenRio BE pipeline contracts while using open-source operator bodies: CVA6 `multiplier` and `serdiv` for MUL/DIV, and CVFPU FPnew for the FPU. See [Third-Party Components](#6-third-party-components) below.
 
-See the [Backend HAS](docs/BE/or_be_has_V1.0.md).
+See the [Backend HAS](docs/BE/or_be_has.md).
 
 ![OR backend architecture](Appendix/OR_BE_ARCHITECTURE_VIEW.svg)
 
@@ -34,7 +34,7 @@ The cache subsystem (`OR_Cache`) is the memory unit of the backend: an L1 data c
 
 The datapath has four stages E1–E4 (E2–E4 can stall). E1 admits one item per cycle into the L1D SRAM port with priority LQ reissue > BE issue > WMB write > ISB read; E2 looks up the cache and DTLB, E3 confirms forwarding and physical addresses, and E4 merges load data. The L1D is 16 KiB, four-way, 64-byte lines, 64 sets, VIPT, write-back with write-allocate and per-set PLRU replacement. Stores and atomics are buffered in a 4-entry ISB; loads use a 4-entry LQ; misses use four MSHR entries with four DPB line slots; a 4-entry write merge buffer (WMB) installs complete lines into the L1D. Store-to-load forwarding is filtered by VA offset in E2 and confirmed by PA in E3. A 16-entry DTLB handles Sv39 translations and sends misses to the shared MMU. The block also handles LR/SC reservations, AMOs, misalignment faults, uncacheable IO accesses and the unified FENCE/FENCE.I/SFENCE.VMA dirty-line sweep.
 
-See the [Cache HAS](docs/Cache/or_cache_has_V1.0.md).
+See the [Cache HAS](docs/Cache/or_cache_has.md).
 
 ![OR cache architecture](Appendix/OR_CACHE_ARCHITECTURE_VIEW.svg)
 
@@ -44,7 +44,7 @@ See the [Cache HAS](docs/Cache/or_cache_has_V1.0.md).
 
 `or_mmu` contains a 16-entry fully-associative L2TLB and a serial three-level Sv39 walker. L2TLB hits return the cached leaf result; misses walk the page table from `satp.PPN`, reading one 8-byte PTE at a time through the shared tagged NoC. Before each PTE read, the walker checks the read address against the shared PMP and PMA tables in an explicit check stage; PMP/PMA failure produces an access fault without a NoC read. Structural PTE faults produce page faults, and faults are never installed in the L2TLB. `sfence_vma` invalidates the L2TLB immediately and marks any in-flight walk stale. Permission checks (R/W/X, U/SUM/MXR, Svade A/D) and final TLB fills remain in the requesting ITLB/DTLB. Svpbmt, Svnapot, Svadu, hardware A/D updates and page-table writes are not implemented. There is no JTAG or configuration CSR interface on `OR_MMU`.
 
-The OR_MMU block diagram is planned for a future revision; see the [MMU HAS](docs/MMU/or_mmu_has_V1.0.md) for the text description.
+The OR_MMU block diagram is planned for a future revision; see the [MMU HAS](docs/MMU/or_mmu_has.md) for the text description.
 
 ## 2. Source Code
 
@@ -62,7 +62,7 @@ The current whole-core implementation is `or_core_top`, with the in-order fronte
 | `src/core/mmu/` | Shared `or_mmu` (16-entry L2TLB and Sv39 three-level walker) |
 | `src/core/pkg/`, `cbb/` | Shared package definitions (`or_pmp_pkg`, `or_pma_pkg`, FE/BE interface package) and common building blocks |
 
-For the architecture reference, use the [Frontend HAS](docs/FE/or_fe_has_V1.0.md), [Backend HAS](docs/BE/or_be_has_V1.0.md), [Cache HAS](docs/Cache/or_cache_has_V1.0.md) and [MMU HAS](docs/MMU/or_mmu_has_V1.0.md). The subsystem overview SVGs also live beside those documents under `docs/FE/`, `docs/BE/` and `docs/Cache/`, and in `Appendix/`.
+For the architecture reference, use the [Frontend HAS](docs/FE/or_fe_has.md), [Backend HAS](docs/BE/or_be_has.md), [Cache HAS](docs/Cache/or_cache_has.md) and [MMU HAS](docs/MMU/or_mmu_has.md). The subsystem overview SVGs also live beside those documents under `docs/FE/`, `docs/BE/` and `docs/Cache/`, and in `Appendix/`.
 
 ### 2.2 Self-contained verification copy (`verification/src/core/`)
 
@@ -74,7 +74,7 @@ The bundled core co-simulation environment is self-contained under `verification
 
 - **DUT:** the only supported DUT kind is `rtl_core`, exercising the integrated `or_core_top`.
 - **Method:** Verilator builds the RTL, and a DPI-connected ISA reference model is stepped against the instructions retired by the DUT. The testbench checks commit results, cache-line equivalence, WMB updates, CSR state and protocol events; logs are scanned for mismatches, `%Error`, assertion or DPI failures and the simulator exit code.
-- **Case suites:** 236 official RISC-V ISA ELF cases (the official list no longer contains `rv64mi-p-access`; the historical script name `regress_237.sh` is retained), 19 original Embench bare-metal benchmarks with the `mcycle`/HTIF runtime, and a 2000-case stress corpus.
+- **Case suites:** 236 official RISC-V ISA ELF cases (the official list no longer contains `rv64mi-p-access`), 19 original Embench bare-metal benchmarks with the `mcycle`/HTIF runtime, and a 2000-case stress corpus.
 - **Recorded baseline (Verilator 5.050, tag `fuswap-div1`):** ISA `PASS=236 FAIL=0`, smoke `5/5`, Embench original `PASS=19 FAIL=0`, stress `2000/2000 PASS`. VCS was last recorded at 236/236 on the older core snapshot and has not yet been re-run for the FU-swapped core.
 
 The precompiled reference model in `verification/isa_model/` was built against glibc 2.39 and has a highest `GLIBC_2.38` symbol dependency. On a machine with an older glibc, rebuild the ISA model using the bundled `verification/isa_model/model-patches.diff` (see `verification/README.md`).
@@ -91,7 +91,7 @@ export VERILATOR=/path/to/verilator  # or source your machine's environment scri
 bash scripts/env_check.sh            # check toolchain, model and case lists
 bash scripts/build.sh myrun          # build the Verilator model for this tag
 bash scripts/run_smoke.sh myrun      # expected 5/5
-bash scripts/regress_237.sh myrun 16 # expected PASS=236 FAIL=0 (historical script name)
+bash scripts/regress_236.sh myrun 16 # expected PASS=236 FAIL=0
 ```
 
 A single case can be run after building a tag:
@@ -106,7 +106,7 @@ The Embench suite is:
 bash scripts/regress_embench.sh myrun 16
 ```
 
-Builds and results are written per tag under `or_cosim/sim/verilator_<tag>/`; `regress_237.sh` does not build, so run `build.sh` for each new tag first. `git submodule` initialization is not required for this flow — `third_party/riscv-tests` is kept as an optional upstream reference submodule.
+Builds and results are written per tag under `or_cosim/sim/verilator_<tag>/`; `regress_236.sh` does not build, so run `build.sh` for each new tag first. `git submodule` initialization is not required for this flow — `third_party/riscv-tests` is kept as an optional upstream reference submodule.
 
 ## 5. License
 
