@@ -74,3 +74,43 @@ kept here.
   `winner_grant`, and uses `loser_hold` to keep `FU_ready` low while the
   completion request is retried.  Divider latency is variable and no longer
   the fixed 4-cycle `publish_offset` of the legacy combinational unit.
+
+## CVFPU / FPnew (FPU replacement)
+
+- **Upstream repository:** OpenHW Group CVFPU (`FPnew`),
+  `https://github.com/openhwgroup/cvfpu`
+- **Upstream commit:** `355c388ed0899643d41194aed22d3bd2c09e84b3`
+  (`2026-07-24T12:01:59+02:00`, "Merge pull request #175 from
+  IhsaneTahir/fix/div-sqrt")
+- **Upstream sub-dependencies:**
+  - `pulp-platform/common_cells` v1.21.0 subset:
+    `include/common_cells/registers.svh`, `src/cf_math_pkg.sv`,
+    `src/lzc.sv`, `src/rr_arb_tree.sv`.
+  - DivSqrt: OpenC910 `ct_vfdsu_*` sources (selected by
+    `DivSqrtSel=THMULTI`); clock cell `gated_clk_cell.v` from OpenE906.
+- **License:** FPnew and common_cells files are under Solderpad Hardware
+  License v0.51 (`cvfpu/LICENSE.solderpad`); T-Head OpenC910 `ct_vfdsu_*`
+  and E906 `gated_clk_cell.v` are under Apache License 2.0
+  (`cvfpu/LICENSE.apache`). The upstream `README.license.md` is retained.
+- **Files in this directory:** `cvfpu/` contains the FPnew `src/fpnew_*.sv`
+  subset (11 files), the common_cells subset (4 files), the OpenC910 THMULTI
+  vendor files (11 `ct_vfdsu_*` files) and `gated_clk_cell.v`. The complete
+  file list and upstream details are in `cvfpu/README.md`.
+- **Configuration used by `fpu_simple`:** `Width=64`, `EnableVectors=0`,
+  `EnableNanBox=1`, `FpFmtMask=RVF|RVD`, `IntFmtMask=INT32|INT64`,
+  `DivSqrtSel=THMULTI`, `PipeRegs=1` (all groups), `PipeConfig=BEFORE`,
+  `TagType=logic[TAG_W-1:0]`, `TrueSIMDClass=0`, `EnableSIMDMask=0`.
+- **Changes made for OpenRio:** Directory layout was flattened; unused files
+  and divsqrt variants (`fpnew_divsqrt_th_32.sv`, `fpnew_divsqrt_multi.sv`,
+  `fpnew_fma_multi.sv`, E906 `pa_fdsu_*`/`pa_fpu_*`) were omitted; one
+  non-ASCII section-sign character in a `cf_math_pkg.sv` comment was
+  normalized to `?`. No RTL content was edited.
+- **Integration:** `src/core/be/fu/fpu_simple.sv` instantiates `fpnew_top`
+  inside a four-state handshake wrapper (`IDLE/SEND/WAIT_RESULT/RESULT`),
+  registers the operation and operands, captures `result_o` and the five
+  `status_o` flags (mapped to `{NV,DZ,OF,UF,NX}`), sign-extends F2I W
+  results, and publishes `Result_valid`/`bypass_valid` from `ST_RESULT`.
+  DIV/SQRT use the THMULTI iterative unit and therefore have multi-cycle,
+  variable latency. The `core.f` copies add the CVFPU include directory and
+  compile the common_cells and CVFPU files before `fpu_simple.sv`. See
+  `cvfpu/README.md` for the exact file list and integration notes.
